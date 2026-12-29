@@ -1,0 +1,1271 @@
+package io.github.genzju.tronalarm.ui
+
+import android.content.Intent
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Alarm
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.CleaningServices
+import androidx.compose.material.icons.filled.DarkMode
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.LightMode
+import androidx.compose.material.icons.filled.NetworkCheck
+import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Remove
+import androidx.compose.material.icons.filled.SettingsBrightness
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import io.github.genzju.tronalarm.BuildConfig
+import io.github.genzju.tronalarm.ZjuRollcallApp
+import io.github.genzju.tronalarm.data.model.AppAnimationMode
+import io.github.genzju.tronalarm.data.model.AppConfig
+import io.github.genzju.tronalarm.data.model.AppThemeMode
+import io.github.genzju.tronalarm.data.model.NetworkConnectivityReport
+import io.github.genzju.tronalarm.data.model.NetworkProbeStatus
+import io.github.genzju.tronalarm.data.model.SignHistoryEntry
+import io.github.genzju.tronalarm.ui.components.AppButton
+import io.github.genzju.tronalarm.ui.components.AppOutlinedButton
+import io.github.genzju.tronalarm.ui.components.AppTextButton
+import io.github.genzju.tronalarm.ui.components.AppTonalButton
+import io.github.genzju.tronalarm.ui.components.AppTonalIconButton
+import io.github.genzju.tronalarm.ui.theme.AlarmCrimson
+import io.github.genzju.tronalarm.ui.theme.AnimatedExpandChevron
+import io.github.genzju.tronalarm.ui.theme.AppMotion
+import io.github.genzju.tronalarm.ui.theme.AppShapes
+import io.github.genzju.tronalarm.ui.theme.ExpandableSection
+import io.github.genzju.tronalarm.ui.theme.LocalAppAnimationMode
+import io.github.genzju.tronalarm.ui.theme.appStatusColors
+import io.github.genzju.tronalarm.ui.theme.appSubCardColor
+import io.github.genzju.tronalarm.ui.theme.appSubtleBorderColor
+import io.github.genzju.tronalarm.ui.theme.modalEntranceEffect
+import io.github.genzju.tronalarm.ui.theme.pressBounceClickable
+import io.github.genzju.tronalarm.util.AppCacheCleaner
+import io.github.genzju.tronalarm.util.DiagnosticLogExporter
+import io.github.genzju.tronalarm.util.GithubReleaseInfo
+import io.github.genzju.tronalarm.util.HyperOsPermissionHelper
+import io.github.genzju.tronalarm.util.UpdateCheckOutcome
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+internal fun AlarmSettingsTab(
+    app: ZjuRollcallApp,
+    config: AppConfig,
+    entries: List<SignHistoryEntry>,
+    availableUpdate: GithubReleaseInfo? = null,
+    onOpenUpdateDialog: (GithubReleaseInfo) -> Unit = {},
+    onClearHistory: () -> Unit,
+    onShowMessage: (String) -> Unit
+) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val scope = rememberCoroutineScope()
+    val status = appStatusColors()
+    val fmt = remember {
+        DateTimeFormatter.ofPattern("MM-dd HH:mm:ss").withZone(ZoneId.systemDefault())
+    }
+
+    var alarmSettingsExpanded by remember { mutableStateOf(false) }
+    var selfCheck by remember { mutableStateOf(HyperOsPermissionHelper.inspect(context)) }
+    // 必需权限未全通过时初始展开；停留在当前页授权不立即折叠，切换页面重进后若必需权限已全通过则默认折叠（不记忆状态）
+    var permissionCheckExpanded by remember { mutableStateOf(!selfCheck.coreAllGood) }
+    var moreFeaturesExpanded by remember { mutableStateOf(false) }
+    var showAboutPrivacyDialog by remember { mutableStateOf(false) }
+    var netTestBusy by remember { mutableStateOf(false) }
+    var netTestReport by remember { mutableStateOf<NetworkConnectivityReport?>(null) }
+
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                selfCheck = HyperOsPermissionHelper.inspect(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val permissionActions = rememberPermissionChipActions { selfCheck = it }
+
+    var cacheStats by remember { mutableStateOf<AppCacheCleaner.CacheStats?>(null) }
+    var cacheBusy by remember { mutableStateOf(false) }
+    var updateCheckBusy by remember { mutableStateOf(false) }
+    var updateUpToDateCooldown by remember { mutableStateOf(false) }
+    var updateCooldownJob by remember { mutableStateOf<Job?>(null) }
+    var exportBusy by remember { mutableStateOf(false) }
+    var exportSuccessCooldown by remember { mutableStateOf(false) }
+    var exportCooldownJob by remember { mutableStateOf<Job?>(null) }
+    var exportedLogDialog by remember { mutableStateOf<Pair<File, String>?>(null) }
+    var pendingSaveContent by remember { mutableStateOf<String?>(null) }
+    var drillExpanded by remember { mutableStateOf(false) }
+    var drillDelaySeconds by remember { mutableIntStateOf(AppConfig.DEFAULT_DRILL_DELAY_SECONDS) }
+    val drillCountdown by app.alarmController.testAlarmCountdownFlow.collectAsState()
+
+    suspend fun refreshCacheStats() {
+        cacheStats = withContext(Dispatchers.IO) {
+            AppCacheCleaner.inspectCacheStats(context)
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        refreshCacheStats()
+    }
+
+    val saveLogLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/plain")
+    ) { uri ->
+        val content = pendingSaveContent
+        pendingSaveContent = null
+        if (uri != null && content != null) {
+            scope.launch {
+                val res = withContext(Dispatchers.IO) {
+                    DiagnosticLogExporter.writeToUri(context, uri, content)
+                }
+                res.fold(
+                    onSuccess = { onShowMessage("日志已保存至所选文件") },
+                    onFailure = { onShowMessage("保存日志失败：${it.message}") }
+                )
+            }
+        }
+    }
+
+    if (showAboutPrivacyDialog) {
+        AboutAndPrivacyDialog(
+            amapPrivacyAgreed = config.amapPrivacyAgreed,
+            onResetAmapPrivacy = {
+                app.prefsStore.updateConfig { it.copy(amapPrivacyAgreed = false) }
+                onShowMessage("已重置高德地图隐私授权，下次打开地图选点时将重新征求同意")
+            },
+            onOpenUrl = { url ->
+                runCatching {
+                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                }.onFailure { err ->
+                    onShowMessage("无法打开链接：${err.message}")
+                }
+            },
+            onDismiss = { showAboutPrivacyDialog = false }
+        )
+    }
+
+    exportedLogDialog?.let { (file, content) ->
+        AppModalDialog(
+            title = "诊断日志已生成",
+            onDismiss = { exportedLogDialog = null },
+            actions = {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    AppButton(
+                        onClick = {
+                            pendingSaveContent = content
+                            exportedLogDialog = null
+                            saveLogLauncher.launch(file.name)
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("保存", maxLines = 1)
+                    }
+                    AppButton(
+                        onClick = {
+                            exportedLogDialog = null
+                            runCatching {
+                                val uri = DiagnosticLogExporter.getShareUri(context, file)
+                                val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(Intent.EXTRA_STREAM, uri)
+                                    putExtra(Intent.EXTRA_SUBJECT, "TronAlarm 日志 - ${file.name}")
+                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                }
+                                context.startActivity(Intent.createChooser(sendIntent, "分享日志"))
+                            }.onFailure {
+                                onShowMessage("唤起分享失败：${it.message}")
+                            }
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("分享", maxLines = 1)
+                    }
+                }
+            }
+        ) {
+            Text(
+                text = "文件名：${file.name}\n大小：${AppCacheCleaner.formatBytes(file.length())}",
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = FontWeight.SemiBold
+            )
+            Text(
+                text = "内容包含脱敏后的配置状态、权限自检结果、完整签到记录及运行事件日志（不含密码与 Cookie）。后续可在「更多功能 -> 清理缓存」中一键删除导出文件。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Text(
+                text = "分享前建议复查是否包含敏感信息",
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.primary,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+    }
+
+    val histAnimMode = LocalAppAnimationMode.current
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        // 1. 闹钟提醒设置（拆分为锁屏全屏弹窗 / 振动 / 闹钟响铃独立开关 + 可折叠线性滑动条一键演练测试）
+        item(key = "alarm_settings_card") {
+        CollapsibleAppCard(
+            title = "闹钟提醒设置",
+            expanded = alarmSettingsExpanded,
+            onToggle = { alarmSettingsExpanded = !alarmSettingsExpanded },
+            collapsedSummary = {
+                Text(
+                    text = config.collapsedAlarmSettingsSummary(),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        ) {
+                Spacer(modifier = Modifier.height(6.dp))
+
+                SettingSwitchRow(
+                    title = "锁屏全屏弹窗",
+                    subtitle = "锁屏时亮屏并弹出紧急签到面板",
+                    checked = config.enableFullscreenAlarm,
+                    verticalPadding = 6.dp,
+                    onCheckedChange = { v ->
+                        app.prefsStore.updateConfig { it.copy(enableFullscreenAlarm = v) }
+                    }
+                )
+                SettingSwitchRow(
+                    title = "调用振动功能",
+                    subtitle = "触发提醒时启用 SOS 循环强震动",
+                    checked = config.enableAlarmVibration,
+                    verticalPadding = 6.dp,
+                    onCheckedChange = { v ->
+                        app.prefsStore.updateConfig { it.copy(enableAlarmVibration = v) }
+                    }
+                )
+                SettingSwitchRow(
+                    title = "调用闹钟功能",
+                    subtitle = "使用闹钟声道循环响铃，无视静音模式",
+                    checked = config.enableAlarmSound,
+                    verticalPadding = 6.dp,
+                    onCheckedChange = { v ->
+                        app.prefsStore.updateConfig { it.copy(enableAlarmSound = v) }
+                    }
+                )
+                ExpandableSection(expanded = config.enableAlarmSound) {
+                    SettingSwitchRow(
+                        title = "强制使用高音量闹钟声道",
+                        subtitle = "响铃时自动拉升闹钟音量至 80%，关闭后恢复",
+                        checked = config.forceMaxAlarmVolume,
+                        verticalPadding = 6.dp,
+                        onCheckedChange = { v ->
+                            app.prefsStore.updateConfig { it.copy(forceMaxAlarmVolume = v) }
+                        }
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+                AppDivider()
+                Spacer(modifier = Modifier.height(8.dp))
+
+                // 可折叠一键演练测试面板（线性 7 档 0s..30s 滑动条，默认 15s，锁屏同样准时唤醒）
+                Surface(
+                    shape = AppShapes.SubCard,
+                    color = appSubCardColor(),
+                    border = BorderStroke(1.dp, appSubtleBorderColor()),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .pressBounceClickable(
+                                    scaleDown = AppMotion.PRESS_SCALE_CARD,
+                                    onClick = { drillExpanded = !drillExpanded }
+                                ),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Alarm,
+                                    contentDescription = null,
+                                    tint = AlarmCrimson,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = "一键演练测试",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                drillCountdown?.let { rem ->
+                                    Text(
+                                        text = "· ${rem}s 后触发",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = AlarmCrimson
+                                    )
+                                }
+                            }
+                            AnimatedExpandChevron(
+                                expanded = drillExpanded,
+                                contentDescription = if (drillExpanded) "收起一键演练测试" else "展开一键演练测试",
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+
+                        ExpandableSection(expanded = drillExpanded) {
+                            val drillTickIndex = AppConfig.drillDelayToTickIndex(drillDelaySeconds)
+                            val drillMaxIndex = AppConfig.DRILL_DELAY_TICKS.lastIndex
+
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = if (drillDelaySeconds == 0) {
+                                        "延后时间：立即（0 秒）"
+                                    } else {
+                                        "延后时间：${drillDelaySeconds} 秒"
+                                    },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    AppTonalIconButton(
+                                        enabled = drillCountdown == null && drillTickIndex > 0,
+                                        onClick = {
+                                            drillDelaySeconds = AppConfig.tickIndexToDrillDelay(drillTickIndex - 1)
+                                        },
+                                        modifier = Modifier.size(30.dp)
+                                    ) {
+                                        Icon(Icons.Default.Remove, contentDescription = "减少延后时间", modifier = Modifier.size(15.dp))
+                                    }
+                                    AppTonalIconButton(
+                                        enabled = drillCountdown == null && drillTickIndex < drillMaxIndex,
+                                        onClick = {
+                                            drillDelaySeconds = AppConfig.tickIndexToDrillDelay(drillTickIndex + 1)
+                                        },
+                                        modifier = Modifier.size(30.dp)
+                                    ) {
+                                        Icon(Icons.Default.Add, contentDescription = "增加延后时间", modifier = Modifier.size(15.dp))
+                                    }
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(4.dp))
+                            AnchorHighlightedStepSlider(
+                                selectedIndex = drillTickIndex,
+                                totalTicks = AppConfig.DRILL_DELAY_TICKS.size,
+                                highlightAnchors = AppConfig.DRILL_DELAY_TICKS.mapIndexed { idx, sec ->
+                                    idx to "${sec}s"
+                                },
+                                highlightIndices = emptySet(),
+                                anchorTapSnapRadius = 0f,
+                                onIndexChange = { nextIdx ->
+                                    if (drillCountdown == null) {
+                                        drillDelaySeconds = AppConfig.tickIndexToDrillDelay(nextIdx)
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+
+                            Spacer(modifier = Modifier.height(10.dp))
+                            if (drillCountdown != null) {
+                                AppOutlinedButton(
+                                    onClick = { app.alarmController.cancelScheduledTestAlarm() },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = "取消演练（${drillCountdown} 秒后触发，可先锁屏测试）",
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = status.danger.fg
+                                    )
+                                }
+                            } else {
+                                AppButton(
+                                    onClick = {
+                                        app.alarmController.scheduleTestAlarm(drillDelaySeconds) {
+                                            app.prefsStore.configFlow.value
+                                        }
+                                        if (drillDelaySeconds > 0) {
+                                            onShowMessage("已设定时演练：${drillDelaySeconds} 秒后触发（可锁屏测试）")
+                                        }
+                                    },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = AlarmCrimson,
+                                        contentColor = Color.White
+                                    ),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Icon(Icons.Default.Alarm, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = if (drillDelaySeconds == 0) {
+                                            "立即触发闹钟演练"
+                                        } else {
+                                            "${drillDelaySeconds} 秒后触发闹钟演练"
+                                        },
+                                        color = Color.White,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+        }
+        }
+
+        // 2. 权限检查（去除标题 Emoji；支持折叠，必需权限未全部通过时默认展开，全部通过后切换页面默认折叠，不记忆折叠状态）
+        item(key = "permission_check_card") {
+        val optionalGrantedCount = listOf(
+            selfCheck.fineLocationAllowed,
+            selfCheck.cameraAllowed,
+            selfCheck.clipboardAllowed
+        ).count { it }
+        val hideRecentsSuffix = if (config.hideFromRecents) " · 已从最近任务隐藏" else ""
+        val permissionCollapsedSummary = if (selfCheck.coreAllGood) {
+            "必需权限已全部通过 · 可选权限 $optionalGrantedCount/3$hideRecentsSuffix"
+        } else {
+            "仍有必需权限待开启$hideRecentsSuffix · 点击展开处理"
+        }
+
+        CollapsibleAppCard(
+            title = "权限检查",
+            expanded = permissionCheckExpanded,
+            onToggle = { permissionCheckExpanded = !permissionCheckExpanded },
+            collapsedSummary = {
+                Text(
+                    text = permissionCollapsedSummary,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        ) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    PermissionCheckRows(
+                        state = selfCheck,
+                        allowClickWhenGranted = true,
+                        actions = permissionActions
+                    )
+
+                    AppDivider()
+
+                    SettingSwitchRow(
+                        title = "从最近任务列表隐藏",
+                        subtitle = "",
+                        checked = config.hideFromRecents,
+                        verticalPadding = 2.dp,
+                        onCheckedChange = { enabled ->
+                            app.prefsStore.updateConfig { it.copy(hideFromRecents = enabled) }
+                            HyperOsPermissionHelper.applyExcludeFromRecents(context, enabled)
+                        }
+                    )
+                }
+        }
+        }
+
+        // 3. 更多功能（并列「缓存管理」「网络测试」「深色模式」「页面动效」「检查更新」「关于与隐私」，默认折叠、不记忆折叠状态）
+        item(key = "more_features_card") {
+        val baseCacheSummary = cacheStats?.let { s ->
+            "缓存 ${AppCacheCleaner.formatBytes(s.totalBytes)}"
+        } ?: "缓存管理"
+        val moreCollapsedSummary = if (availableUpdate != null) {
+            "$baseCacheSummary · 有新版本 ${availableUpdate.tagName}"
+        } else {
+            baseCacheSummary
+        }
+
+        CollapsibleAppCard(
+            title = "更多功能",
+            expanded = moreFeaturesExpanded,
+            onToggle = { moreFeaturesExpanded = !moreFeaturesExpanded },
+            collapsedSummary = {
+                Text(
+                    text = moreCollapsedSummary,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (availableUpdate != null) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    fontWeight = if (availableUpdate != null) FontWeight.SemiBold else FontWeight.Normal,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        ) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    // 3.1 缓存管理（左文右钮垂直居中对齐，消除右上空白与按钮偏下）
+                    Surface(
+                        shape = AppShapes.SubCard,
+                        color = appSubCardColor(),
+                        border = BorderStroke(1.dp, appSubtleBorderColor()),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(end = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = "缓存管理",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = cacheStats?.let { s ->
+                                        "当前缓存：${AppCacheCleaner.formatBytes(s.totalBytes)}"
+                                    } ?: "正在统计缓存大小...",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                cacheStats?.let { s ->
+                                    Text(
+                                        text = "（含 ${s.exportedLogCount} 份导出日志，${AppCacheCleaner.formatBytes(s.exportedLogBytes)}）",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            AppOutlinedButton(
+                                enabled = !cacheBusy,
+                                onClick = {
+                                    cacheBusy = true
+                                    scope.launch {
+                                        val res = try {
+                                            withContext(Dispatchers.IO) {
+                                                AppCacheCleaner.clearAllCaches(context)
+                                            }.also {
+                                                refreshCacheStats()
+                                            }
+                                        } finally {
+                                            cacheBusy = false
+                                        }
+                                        onShowMessage(
+                                            "已释放 ${AppCacheCleaner.formatBytes(res.freedBytes)}" +
+                                                if (res.deletedLogFiles > 0) "（含 ${res.deletedLogFiles} 份导出日志）" else ""
+                                        )
+                                    }
+                                },
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                            ) {
+                                Icon(
+                                    Icons.Default.CleaningServices,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(if (cacheBusy) "清理中..." else "清理缓存", fontSize = 12.sp)
+                            }
+                        }
+                    }
+
+                    // 3.2 网络测试（左文右钮垂直居中对齐，消除右上空白与按钮偏下）
+                    Surface(
+                        shape = AppShapes.SubCard,
+                        color = appSubCardColor(),
+                        border = BorderStroke(1.dp, appSubtleBorderColor()),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .padding(end = 10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Text(
+                                        text = "网络测试",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = "检测各站点连通性与延迟",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                AppOutlinedButton(
+                                    enabled = !netTestBusy,
+                                    onClick = {
+                                        netTestBusy = true
+                                        scope.launch {
+                                            try {
+                                                val transport = HyperOsPermissionHelper.describeActiveNetworkTransport(context)
+                                                val report = app.tronClient.runNetworkConnectivityTest(transport)
+                                                netTestReport = report
+                                            } finally {
+                                                netTestBusy = false
+                                            }
+                                        }
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                                ) {
+                                    AnimatedInlineButtonState(stateKey = if (netTestBusy) "BUSY" else "IDLE") { keyState ->
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            if (keyState == "BUSY") {
+                                                CircularProgressIndicator(
+                                                    strokeWidth = 2.dp,
+                                                    modifier = Modifier.size(14.dp)
+                                                )
+                                            } else {
+                                                Icon(
+                                                    Icons.Default.NetworkCheck,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                            }
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text(if (keyState == "BUSY") "测试中..." else "开始测试", fontSize = 12.sp)
+                                        }
+                                    }
+                                }
+                            }
+
+                            var cachedNetReport by remember { mutableStateOf(netTestReport) }
+                            if (netTestReport != null) {
+                                cachedNetReport = netTestReport
+                            }
+                            val netAnimMode = LocalAppAnimationMode.current
+                            ExpandableSection(expanded = netTestReport != null) {
+                                val report = netTestReport ?: cachedNetReport
+                                if (report != null) {
+                                    val targetOverallColor = when {
+                                        !report.coreAvailable -> status.danger.fg
+                                        report.items.any { it.status != NetworkProbeStatus.OK } -> status.warning.fg
+                                        else -> status.success.fg
+                                    }
+                                    val overallColor by animateColorAsState(
+                                        targetValue = targetOverallColor,
+                                        animationSpec = AppMotion.colorSpec(netAnimMode),
+                                        label = "netReportOverallColor"
+                                    )
+                                    AnimatedContent(
+                                        targetState = report,
+                                        transitionSpec = { AppMotion.inlineStateTransform(netAnimMode) },
+                                        label = "netReportRefresh"
+                                    ) { shownReport ->
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .background(MaterialTheme.colorScheme.surface, AppShapes.SubCard)
+                                                .border(1.dp, appSubtleBorderColor(), AppShapes.SubCard)
+                                                .padding(10.dp),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                Text(
+                                                    text = shownReport.overallSummary,
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = overallColor
+                                                )
+                                                Text(
+                                                    text = "当前网络：${shownReport.networkTransportLabel} · 检测于 ${shownReport.checkedAtText}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+
+                                            AppDivider()
+
+                                            shownReport.items.forEach { item ->
+                                                val (tagText, tagColor) = when (item.status) {
+                                                    NetworkProbeStatus.OK -> "正常" to status.success.fg
+                                                    NetworkProbeStatus.WARN -> "提示" to status.warning.fg
+                                                    NetworkProbeStatus.FAIL -> "异常" to status.danger.fg
+                                                }
+                                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                    Row(
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                                        verticalAlignment = Alignment.CenterVertically
+                                                    ) {
+                                                        Text(
+                                                            text = item.name,
+                                                            fontSize = 12.sp,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            color = MaterialTheme.colorScheme.onSurface,
+                                                            modifier = Modifier.weight(1f)
+                                                        )
+                                                        Text(
+                                                            text = "${item.latencyMs} ms · $tagText",
+                                                            fontSize = 11.sp,
+                                                            fontWeight = FontWeight.Bold,
+                                                            color = tagColor
+                                                        )
+                                                    }
+                                                    Text(
+                                                        text = "${item.host} · ${item.detail}",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // 3.3 深色模式（对称并列子块，全局生效）
+                    Surface(
+                        shape = AppShapes.SubCard,
+                        color = appSubCardColor(),
+                        border = BorderStroke(1.dp, appSubtleBorderColor()),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "深色模式",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                val themeOptions = listOf(
+                                    AppThemeMode.LIGHT to Icons.Default.LightMode,
+                                    AppThemeMode.DARK to Icons.Default.DarkMode,
+                                    AppThemeMode.SYSTEM to Icons.Default.SettingsBrightness
+                                )
+                                themeOptions.forEach { (mode, iconVec) ->
+                                    val selected = config.themeMode == mode
+                                    AppSelectChip(
+                                        label = mode.displayName,
+                                        selected = selected,
+                                        verticalPadding = 9.dp,
+                                        onClick = {
+                                            if (!selected) {
+                                                app.prefsStore.updateConfig { it.copy(themeMode = mode) }
+                                            }
+                                        },
+                                        leadingIcon = { tint ->
+                                            Icon(
+                                                imageVector = iconVec,
+                                                contentDescription = null,
+                                                tint = tint,
+                                                modifier = Modifier.size(14.dp)
+                                            )
+                                        },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // 3.4 页面动效（全局生效，支持切换 4 种页面切换风格）
+                    Surface(
+                        shape = AppShapes.SubCard,
+                        color = appSubCardColor(),
+                        border = BorderStroke(1.dp, appSubtleBorderColor()),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "页面动效",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                AppAnimationMode.entries.forEach { animOption ->
+                                    val selected = config.animationMode == animOption
+                                    AppSelectChip(
+                                        label = animOption.displayName,
+                                        selected = selected,
+                                        fontSize = 11.5.sp,
+                                        horizontalPadding = 4.dp,
+                                        verticalPadding = 9.dp,
+                                        onClick = {
+                                            if (!selected) {
+                                                app.prefsStore.updateConfig { it.copy(animationMode = animOption) }
+                                            }
+                                        },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // 3.5 检查更新（自动静默每日一次 + 手动点击即时检查 GitHub Releases）
+                    Surface(
+                        shape = AppShapes.SubCard,
+                        color = appSubCardColor(),
+                        border = BorderStroke(1.dp, appSubtleBorderColor()),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(end = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = "检查更新",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    if (availableUpdate != null) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(7.dp)
+                                                .clip(CircleShape)
+                                                .background(MaterialTheme.colorScheme.primary)
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = availableUpdate?.let { rel ->
+                                        "发现新版本 ${rel.tagName}（当前 v${BuildConfig.VERSION_NAME}）"
+                                    } ?: "当前 v${BuildConfig.VERSION_NAME} · GitHub Releases",
+                                    fontSize = 11.sp,
+                                    color = if (availableUpdate != null) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            AppOutlinedButton(
+                                enabled = !updateCheckBusy && !updateUpToDateCooldown,
+                                onClick = {
+                                    if (availableUpdate != null) {
+                                        onOpenUpdateDialog(availableUpdate)
+                                        return@AppOutlinedButton
+                                    }
+                                    if (updateCheckBusy || updateUpToDateCooldown) return@AppOutlinedButton
+                                    updateCheckBusy = true
+                                    scope.launch {
+                                        val outcome = try {
+                                            app.updateChecker.checkForUpdate(isManual = true)
+                                        } finally {
+                                            updateCheckBusy = false
+                                        }
+                                        when (outcome) {
+                                            is UpdateCheckOutcome.UpdateAvailable -> {
+                                                onOpenUpdateDialog(outcome.release)
+                                            }
+                                            is UpdateCheckOutcome.UpToDate -> {
+                                                updateUpToDateCooldown = true
+                                                updateCooldownJob?.cancel()
+                                                updateCooldownJob = scope.launch {
+                                                    delay(3000L)
+                                                    updateUpToDateCooldown = false
+                                                }
+                                            }
+                                            is UpdateCheckOutcome.Failed -> {
+                                                onShowMessage(outcome.message)
+                                            }
+                                        }
+                                    }
+                                },
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                            ) {
+                                val updBtnKey = when {
+                                    updateCheckBusy -> "BUSY"
+                                    availableUpdate != null -> "NEW"
+                                    updateUpToDateCooldown -> "LATEST"
+                                    else -> "IDLE"
+                                }
+                                AnimatedInlineButtonState(stateKey = updBtnKey) { st ->
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        when (st) {
+                                            "BUSY" -> CircularProgressIndicator(
+                                                strokeWidth = 2.dp,
+                                                modifier = Modifier.size(14.dp)
+                                            )
+                                            "NEW" -> Icon(
+                                                imageVector = Icons.Default.Download,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(15.dp)
+                                            )
+                                            "LATEST" -> Icon(
+                                                imageVector = Icons.Default.CheckCircle,
+                                                contentDescription = null,
+                                                tint = status.success.fg,
+                                                modifier = Modifier.size(15.dp)
+                                            )
+                                            else -> Icon(
+                                                imageVector = Icons.Default.Refresh,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(15.dp)
+                                            )
+                                        }
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text(
+                                            text = when (st) {
+                                                "BUSY" -> "检查中..."
+                                                "NEW" -> "去更新"
+                                                "LATEST" -> "已是最新"
+                                                else -> "检查更新"
+                                            },
+                                            fontSize = 12.sp,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // 3.6 关于与隐私（版本信息、非官方免责声明、隐私与高德 SDK 披露、开源许可）
+                    Surface(
+                        shape = AppShapes.SubCard,
+                        color = appSubCardColor(),
+                        border = BorderStroke(1.dp, appSubtleBorderColor()),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(end = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = "关于与隐私",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = "TronAlarm v${BuildConfig.VERSION_NAME} · 免责声明、隐私与许可",
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            AppOutlinedButton(
+                                onClick = { showAboutPrivacyDialog = true },
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Info,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("查看", fontSize = 12.sp, maxLines = 1)
+                            }
+                        }
+                    }
+                }
+        }
+        }
+
+        // 4. 合并原「签到记录」页内容 + 导出日志功能（补充8）
+        item(key = "history_header") {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .animateItemPlacement(AppMotion.intOffsetSpec(histAnimMode)),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = "签到与闹钟记录",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+                AnimatedInlineButtonState(stateKey = "(${entries.size})") { cntLabel ->
+                    Text(
+                        text = cntLabel,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                AppTonalButton(
+                    enabled = !exportBusy && !exportSuccessCooldown,
+                    onClick = {
+                        if (exportBusy || exportSuccessCooldown) return@AppTonalButton
+                        exportBusy = true
+                        scope.launch {
+                            val res = try {
+                                runCatching {
+                                    withContext(Dispatchers.IO) {
+                                        DiagnosticLogExporter.exportToCacheFile(context, app)
+                                    }
+                                }.also {
+                                    refreshCacheStats()
+                                }
+                            } finally {
+                                exportBusy = false
+                            }
+                            res.fold(
+                                onSuccess = { pair ->
+                                    exportedLogDialog = pair
+                                    exportSuccessCooldown = true
+                                    exportCooldownJob?.cancel()
+                                    exportCooldownJob = scope.launch {
+                                        delay(3000L)
+                                        exportSuccessCooldown = false
+                                    }
+                                },
+                                onFailure = { err -> onShowMessage("导出日志失败：${err.message}") }
+                            )
+                        }
+                    },
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                ) {
+                    val exportBtnKey = when {
+                        exportBusy -> "BUSY"
+                        exportSuccessCooldown -> "DONE"
+                        else -> "IDLE"
+                    }
+                    AnimatedInlineButtonState(stateKey = exportBtnKey) { expState ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            when (expState) {
+                                "BUSY" -> {
+                                    CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(14.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("生成中...", fontSize = 12.sp)
+                                }
+                                "DONE" -> {
+                                    Icon(Icons.Default.CheckCircle, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("导出成功", fontSize = 12.sp)
+                                }
+                                else -> {
+                                    Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("导出日志", fontSize = 12.sp)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                AnimatedVisibility(
+                    visible = entries.isNotEmpty(),
+                    enter = AppMotion.overlayEnter(histAnimMode),
+                    exit = AppMotion.overlayExit(histAnimMode)
+                ) {
+                    AppTextButton(
+                        onClick = onClearHistory,
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp)
+                    ) {
+                        Text("清空记录", color = status.danger.fg, fontSize = 12.sp)
+                    }
+                }
+            }
+        }
+        }
+
+        if (entries.isEmpty()) {
+            item(key = "history_empty") {
+                AppCard(
+                    contentPadding = PaddingValues(24.dp),
+                    modifier = Modifier
+                        .animateItemPlacement(AppMotion.intOffsetSpec(histAnimMode))
+                        .modalEntranceEffect()
+                ) {
+                    Text(
+                        text = "暂无签到或闹钟触发记录",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                }
+            }
+        } else {
+            items(entries, key = { it.id }) { item ->
+                AppCard(
+                    contentPadding = PaddingValues(14.dp),
+                    modifier = Modifier.animateItemPlacement(AppMotion.intOffsetSpec(histAnimMode))
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (item.success) Icons.Default.CheckCircle else Icons.Default.NotificationsActive,
+                                contentDescription = null,
+                                tint = if (item.success) status.success.fg else status.danger.fg,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Text(
+                                text = item.courseTitle,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 14.sp,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        Text(
+                            text = fmt.format(Instant.ofEpochMilli(item.timestampMillis)),
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "[${item.type.displayName} · ${if (item.autoTriggered) "自动调度" else "手动提交"}] ${item.detail}",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+    }
+}

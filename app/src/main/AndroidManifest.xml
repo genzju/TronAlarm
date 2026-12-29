@@ -1,0 +1,177 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <!-- 1. 必要网络通信权限 -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+
+    <!-- 2. 必要后台守护服务、开机自启恢复与省电白名单权限 -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+
+    <!-- 3. 必要手机闹钟强提醒权限：通知、锁屏显示亮屏唤醒与震动 -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+    <uses-permission android:name="android.permission.VIBRATE" />
+
+    <!-- 4. 必要辅助采点与相机扫码权限（按需动态触发） -->
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.CAMERA" />
+
+    <uses-feature
+        android:name="android.hardware.camera"
+        android:required="false" />
+    <uses-feature
+        android:name="android.hardware.location.gps"
+        android:required="false" />
+
+    <application
+        android:name=".ZjuRollcallApp"
+        android:allowBackup="false"
+        android:icon="@mipmap/ic_launcher"
+        android:label="@string/app_name"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.TronAlarm"
+        android:usesCleartextTraffic="false">
+
+        <!-- 高德官方 3D 地图 SDK Key（编译期从本地 local.properties 安全注入，不提交至代码仓库） -->
+        <meta-data
+            android:name="com.amap.api.v2.apikey"
+            android:value="${AMAP_API_KEY}" />
+
+        <!-- 主控界面（标准桌面启动图标 MAIN + category.LAUNCHER，无需申请安装快捷方式权限） -->
+        <activity
+            android:name=".ui.MainActivity"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:screenOrientation="portrait"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!-- 独立全面屏浙大统一身份认证网页登录页（已屏蔽网页传感器监听与外部应用链式唤醒） -->
+        <activity
+            android:name=".ui.WebLoginActivity"
+            android:exported="false"
+            android:screenOrientation="portrait"
+            android:windowSoftInputMode="adjustResize" />
+
+        <!-- 应用内实时中继与页面上方自动识码小窗（零额外权限） -->
+        <activity
+            android:name=".ui.QrRelayActivity"
+            android:exported="false"
+            android:screenOrientation="portrait"
+            android:windowSoftInputMode="adjustResize" />
+
+        <!-- 应用内置智云课堂浏览器（自动同步当前账号登录态，支持全屏横屏观看直播） -->
+        <activity
+            android:name=".ui.ZhiyunBrowserActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize" />
+
+        <!-- 锁屏全屏紧急闹钟面板（锁屏显示为强提醒核心必要能力） -->
+        <activity
+            android:name=".ui.AlarmActivity"
+            android:excludeFromRecents="false"
+            android:exported="false"
+            android:launchMode="singleTop"
+            android:screenOrientation="portrait"
+            android:showOnLockScreen="true"
+            android:showWhenLocked="true"
+            android:turnScreenOn="true"
+            android:windowSoftInputMode="stateAlwaysHidden|adjustResize" />
+
+        <!-- 微信/钉钉/QQ 群图片或链接「分享到 -> 学在浙大极速扫码签到」悬浮秒签窗口 -->
+        <activity
+            android:name=".ui.ShareSignActivity"
+            android:exported="true"
+            android:label="@string/share_sign_label"
+            android:screenOrientation="portrait"
+            android:theme="@style/Theme.TronAlarm.Translucent">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="image/*" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="content" android:mimeType="image/*" />
+                <data android:scheme="file" android:mimeType="image/*" />
+            </intent-filter>
+        </activity>
+
+        <!-- 学在浙大签到轮询前台服务（Android 14–17 specialUse 类型，附合规用途属性声明） -->
+        <service
+            android:name=".service.RollcallMonitorService"
+            android:enabled="true"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Continuous classroom rollcall and exam monitoring with timely alarm alerts for courses.zju.edu.cn" />
+        </service>
+
+        <!-- 闹钟响铃控制广播接收器 -->
+        <receiver
+            android:name=".alarm.AlarmActionReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="io.github.genzju.tronalarm.ACTION_DISMISS_ALARM" />
+            </intent-filter>
+        </receiver>
+
+        <!-- 内部定时在线检测与守护恢复广播接收器（非导出，彻底隔离外部应用广播） -->
+        <receiver
+            android:name=".service.InternalScheduleReceiver"
+            android:enabled="true"
+            android:exported="false" />
+
+        <!-- 开机自动恢复签到守护（仅接收系统开机与覆盖更新广播） -->
+        <receiver
+            android:name=".service.BootCompletedReceiver"
+            android:enabled="true"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.QUICKBOOT_POWERON" />
+                <action android:name="com.htc.intent.action.QUICKBOOT_POWERON" />
+            </intent-filter>
+        </receiver>
+
+        <!-- 移除 AndroidX ProfileInstaller 默认导出的外部广播接收器，减少不必要的外部唤醒暴露面 -->
+        <receiver
+            android:name="androidx.profileinstaller.ProfileInstallReceiver"
+            tools:node="remove" />
+
+        <!-- 日志导出文件安全分享（仅暴露 cache/exported_logs 目录，不新增任何权限） -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
+
+    </application>
+
+</manifest>
