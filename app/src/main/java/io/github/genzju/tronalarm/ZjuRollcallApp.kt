@@ -1,6 +1,7 @@
 package io.github.genzju.tronalarm
 
 import android.app.Application
+import android.os.SystemClock
 import io.github.genzju.tronalarm.alarm.PhoneAlarmController
 import io.github.genzju.tronalarm.data.network.ZjuTronAlarmClient
 import io.github.genzju.tronalarm.data.storage.SecurePrefsStore
@@ -14,6 +15,8 @@ import kotlinx.coroutines.SupervisorJob
 
 class ZjuRollcallApp : Application() {
 
+    val processStartElapsedRealtimeMs: Long = SystemClock.elapsedRealtime()
+    val processStartEpochMillis: Long = System.currentTimeMillis()
     val applicationScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     lateinit var prefsStore: SecurePrefsStore

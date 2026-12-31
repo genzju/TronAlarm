@@ -99,9 +99,11 @@ import io.github.genzju.tronalarm.ui.theme.appSubCardColor
 import io.github.genzju.tronalarm.ui.theme.appSubtleBorderColor
 import io.github.genzju.tronalarm.ui.theme.modalEntranceEffect
 import io.github.genzju.tronalarm.ui.theme.pressBounceClickable
+import io.github.genzju.tronalarm.util.AppCacheCleaner
 import io.github.genzju.tronalarm.util.GeoCoordinateMath
 import io.github.genzju.tronalarm.util.MapTileSource
 import kotlinx.coroutines.launch
+import java.io.File
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -138,11 +140,14 @@ fun MapCoordinatePickerDialog(
     val mapAnimMode = LocalAppAnimationMode.current
     val scope = rememberCoroutineScope()
 
-    // 在创建 TextureMapView 之前严格按高德 SDK 规范通知隐私合规状态，防止地图白屏或抛出合规异常
+    // 在创建 TextureMapView 之前严格按高德 SDK 规范通知隐私合规状态，并将高德瓦片缓存定向至 cacheDir/amap_cache
     remember(context) {
         runCatching {
-            MapsInitializer.updatePrivacyShow(context.applicationContext, true, true)
-            MapsInitializer.updatePrivacyAgree(context.applicationContext, true)
+            val appCtx = context.applicationContext
+            MapsInitializer.updatePrivacyShow(appCtx, true, true)
+            MapsInitializer.updatePrivacyAgree(appCtx, true)
+            val amapCacheDir = File(appCtx.cacheDir, AppCacheCleaner.AMAP_CACHE_DIR_NAME).apply { mkdirs() }
+            MapsInitializer.sdcardDir = amapCacheDir.absolutePath
             MapsInitializer.setTerrainEnable(false)
         }
         true
@@ -254,6 +259,7 @@ fun MapCoordinatePickerDialog(
     }
 
     DisposableEffect(lifecycleOwner, textureMapView) {
+        AppCacheCleaner.setAmapDialogActive(true)
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_RESUME -> textureMapView.onResume()
@@ -274,6 +280,7 @@ fun MapCoordinatePickerDialog(
             aMapRef = null
             runCatching { textureMapView.onPause() }
             runCatching { textureMapView.onDestroy() }
+            AppCacheCleaner.setAmapDialogActive(false)
         }
     }
 

@@ -6,7 +6,11 @@ import io.github.genzju.tronalarm.data.model.AppThemeMode
 import io.github.genzju.tronalarm.data.model.CourseBrief
 import io.github.genzju.tronalarm.data.model.CourseLocationBinding
 import io.github.genzju.tronalarm.data.model.CourseScheduleSlot
+import io.github.genzju.tronalarm.data.model.CustomPollingWindow
 import io.github.genzju.tronalarm.data.model.ExamTask
+import io.github.genzju.tronalarm.data.model.NetworkConnectivityReport
+import io.github.genzju.tronalarm.data.model.NetworkProbeItem
+import io.github.genzju.tronalarm.data.model.NetworkProbeStatus
 import io.github.genzju.tronalarm.data.model.PollingScheduleMode
 import io.github.genzju.tronalarm.data.model.PresetCoordinateOverride
 import io.github.genzju.tronalarm.data.model.RollcallTask
@@ -16,14 +20,17 @@ import io.github.genzju.tronalarm.data.model.SavedCustomLocation
 import io.github.genzju.tronalarm.data.model.RadarLocationExportBundle
 import io.github.genzju.tronalarm.data.model.ZhiyunClassroomHelper
 import io.github.genzju.tronalarm.data.model.ZhiyunCourseCandidate
+import io.github.genzju.tronalarm.data.model.ZjuAcademicCalendarConfig
 import io.github.genzju.tronalarm.data.model.ZjuAcademicTermInfo
 import io.github.genzju.tronalarm.data.model.ZjuBellSchedule
+import io.github.genzju.tronalarm.data.model.ZjuCalendarDayKind
 import io.github.genzju.tronalarm.data.model.ZjuCampusPresets
 import io.github.genzju.tronalarm.data.network.ZjuTronAlarmClient
 import io.github.genzju.tronalarm.data.protocol.CoreProtocols
 import io.github.genzju.tronalarm.data.qr.QrImageDecoder
 import io.github.genzju.tronalarm.data.storage.SecurePrefsStore
 import io.github.genzju.tronalarm.service.RollcallMonitorService
+import io.github.genzju.tronalarm.util.AppCacheCleaner
 import io.github.genzju.tronalarm.util.DiagnosticLogBuffer
 import io.github.genzju.tronalarm.util.DiagnosticLogExporter
 import io.github.genzju.tronalarm.util.GeoCoordinateMath
@@ -2428,5 +2435,533 @@ class CoreProtocolsTest {
         assertEquals(1, mutedList.size)
         assertFalse(mutedList.first().isRinging)
         assertFalse(mutedSel!!.isRinging)
+    }
+
+    @Test
+    fun testZjuAcademicCalendarRescheduleAndStudentFestivalExchange() {
+        val sampleJson = """
+            {
+              "startEnd": ["20260914", "20261108", "20261109", "20270103"],
+              "holiday": {
+                "20261001": "国庆节"
+              },
+              "dummy": {
+                "20270101": "元旦"
+              },
+              "exchange": {
+                "2026123120270104": "学生节"
+              }
+            }
+        """.trimIndent()
+
+        val cal = ZjuAcademicCalendarConfig.parseCelechronJson("2026-2027-1", sampleJson, fetchedAtMillis = 1234L)
+        assertNotNull(cal)
+        assertTrue(cal!!.isValid())
+        assertEquals("http://calendar.celechron.top/2026-2027-1.json", ZjuAcademicCalendarConfig.buildCalendarUrl("2026-2027-1"))
+        assertNull(ZjuAcademicCalendarConfig.parseCelechronJson("2026-2027-1", """{"startEnd":["20260914"]}"""))
+
+        // 1. 2026-12-31 (周四) 学生节放假 -> 调至 2027-01-04
+        val adjDec31 = cal.resolveDate(LocalDate.of(2026, 12, 31))
+        assertEquals(ZjuCalendarDayKind.EXCHANGE_HOLIDAY, adjDec31.kind)
+        assertTrue(adjDec31.isOffDay)
+        assertTrue(adjDec31.guardNoticeText!!.contains("学生节放假"))
+        assertTrue(adjDec31.guardNoticeText!!.contains("1月4日"))
+
+        // 2. 2027-01-01 (周五) 元旦放假 (dummy)
+        val adjJan1 = cal.resolveDate(LocalDate.of(2027, 1, 1))
+        assertEquals(ZjuCalendarDayKind.HOLIDAY, adjJan1.kind)
+        assertTrue(adjJan1.isOffDay)
+        assertTrue(adjJan1.guardNoticeText!!.contains("元旦放假"))
+
+        // 3. 2027-01-04 (周一，晚于 secondHalfEnd 2027-01-03) -> 按 2026-12-31 (周四) 课表行课
+        val adjJan4 = cal.resolveDate(LocalDate.of(2027, 1, 4))
+        assertEquals(ZjuCalendarDayKind.EXCHANGE_WORKDAY, adjJan4.kind)
+        assertFalse(adjJan4.isOffDay)
+        assertEquals(LocalDate.of(2026, 12, 31), adjJan4.effectiveSourceDate)
+        assertTrue(adjJan4.guardNoticeText!!.contains("学生节调休"))
+        assertTrue(adjJan4.guardNoticeText!!.contains("周四"))
+
+        val thuWinterSlot = CourseScheduleSlot(
+            courseName = "示例周四冬课",
+            dayOfWeek = 4,
+            startPeriod = 1,
+            endPeriod = 2,
+            startMinuteOfDay = 8 * 60,
+            endMinuteOfDay = 9 * 60 + 35,
+            semesterHalf = "冬"
+        )
+        val monWinterSlot = CourseScheduleSlot(
+            courseName = "示例周一冬课",
+            dayOfWeek = 1,
+            startPeriod = 1,
+            endPeriod = 2,
+            startMinuteOfDay = 8 * 60,
+            endMinuteOfDay = 9 * 60 + 35,
+            semesterHalf = "冬"
+        )
+        val allSlots = listOf(thuWinterSlot, monWinterSlot)
+
+        // 2026-12-31 08:15 放假不轮询，也不应出现在进行中课堂列表中
+        val evalDec31 = ZjuBellSchedule.evaluatePollingWindow(
+            slots = allSlots,
+            now = LocalDateTime.of(2026, 12, 31, 8, 15),
+            calendar = cal
+        )
+        assertFalse(evalDec31.isActiveNow)
+        assertTrue(
+            ZjuBellSchedule.findOngoingClassSlots(
+                slots = allSlots,
+                now = LocalDateTime.of(2026, 12, 31, 8, 15),
+                calendar = cal
+            ).isEmpty()
+        )
+        // 下次开启窗口应跳过 12/31 与 1/1，落在 2027-01-04 07:55（周四冬课）
+        assertNotNull(evalDec31.nextWindowStartLabel)
+        assertTrue(evalDec31.nextWindowStartLabel!!.contains("示例周四冬课"))
+
+        // 2027-01-04 08:15 调休按周四行课：命中周四冬课而非周一冬课（即使 2027-01-04 > 2027-01-03）
+        val evalJan4 = ZjuBellSchedule.evaluatePollingWindow(
+            slots = allSlots,
+            now = LocalDateTime.of(2027, 1, 4, 8, 15),
+            calendar = cal
+        )
+        assertTrue(evalJan4.isActiveNow)
+        assertEquals("示例周四冬课", evalJan4.activeSlot?.courseName)
+        val ongoingJan4 = ZjuBellSchedule.findOngoingClassSlots(
+            slots = allSlots,
+            now = LocalDateTime.of(2027, 1, 4, 8, 15),
+            calendar = cal
+        )
+        assertEquals(listOf("示例周四冬课"), ongoingJan4.map { it.courseName })
+    }
+
+    @Test
+    fun testCustomPollingWindowsRecurringOneTimeAndCalendarToggle() {
+        val sampleJson = """
+            {
+              "startEnd": ["20260914", "20261108", "20261109", "20270103"],
+              "holiday": {},
+              "dummy": { "20270101": "元旦" },
+              "exchange": { "2026123120270104": "学生节" }
+            }
+        """.trimIndent()
+        val cal = ZjuAcademicCalendarConfig.parseCelechronJson("2026-2027-1", sampleJson)!!
+
+        val recurringFollow = CustomPollingWindow(
+            id = "cw_follow",
+            label = "周四实验",
+            daysOfWeek = listOf(4),
+            startMinuteOfDay = 19 * 60,
+            endMinuteOfDay = 21 * 60,
+            followCalendarAdjustment = true,
+            isOneTime = false
+        )
+        val recurringIgnore = CustomPollingWindow(
+            id = "cw_ignore",
+            label = "固定晚自习",
+            daysOfWeek = listOf(4),
+            startMinuteOfDay = 14 * 60,
+            endMinuteOfDay = 16 * 60,
+            followCalendarAdjustment = false,
+            isOneTime = false
+        )
+        val oneTimeIgnore = CustomPollingWindow(
+            id = "cw_once_raw",
+            label = "跨年讲座",
+            startMinuteOfDay = 10 * 60,
+            endMinuteOfDay = 11 * 60,
+            followCalendarAdjustment = false,
+            isOneTime = true,
+            oneTimeDateIso = "2026-12-31"
+        )
+        val oneTimeFollowExchange = CustomPollingWindow(
+            id = "cw_once_ex",
+            label = "调休补考",
+            startMinuteOfDay = 15 * 60,
+            endMinuteOfDay = 16 * 60,
+            followCalendarAdjustment = true,
+            isOneTime = true,
+            oneTimeDateIso = "2026-12-31"
+        )
+        val oneTimeFollowHoliday = CustomPollingWindow(
+            id = "cw_once_hol",
+            label = "元旦取消",
+            startMinuteOfDay = 10 * 60,
+            endMinuteOfDay = 11 * 60,
+            followCalendarAdjustment = true,
+            isOneTime = true,
+            oneTimeDateIso = "2027-01-01"
+        )
+
+        // 1. 参与调休的周四周期时段：12/31 放假跳过，1/4 补课触发
+        assertFalse(
+            ZjuBellSchedule.evaluatePollingWindow(
+                slots = emptyList(),
+                now = LocalDateTime.of(2026, 12, 31, 19, 30),
+                customWindows = listOf(recurringFollow),
+                calendar = cal
+            ).isActiveNow
+        )
+        val hitFollowJan4 = ZjuBellSchedule.evaluatePollingWindow(
+            slots = emptyList(),
+            now = LocalDateTime.of(2027, 1, 4, 19, 30),
+            customWindows = listOf(recurringFollow),
+            calendar = cal
+        )
+        assertTrue(hitFollowJan4.isActiveNow)
+        assertEquals("cw_follow", hitFollowJan4.activeCustomWindow?.id)
+
+        // 2. 不参与调休的周四周期时段：12/31 照常触发，1/4 周一不触发
+        assertTrue(
+            ZjuBellSchedule.evaluatePollingWindow(
+                slots = emptyList(),
+                now = LocalDateTime.of(2026, 12, 31, 14, 30),
+                customWindows = listOf(recurringIgnore),
+                calendar = cal
+            ).isActiveNow
+        )
+        assertFalse(
+            ZjuBellSchedule.evaluatePollingWindow(
+                slots = emptyList(),
+                now = LocalDateTime.of(2027, 1, 4, 14, 30),
+                customWindows = listOf(recurringIgnore),
+                calendar = cal
+            ).isActiveNow
+        )
+
+        // 3. 一次性时段（不参与调休 vs 参与调休对调 vs 纯放假跳过 + 过期检测）
+        assertTrue(
+            ZjuBellSchedule.evaluatePollingWindow(
+                slots = emptyList(),
+                now = LocalDateTime.of(2026, 12, 31, 10, 30),
+                customWindows = listOf(oneTimeIgnore),
+                calendar = cal
+            ).isActiveNow
+        )
+        assertTrue(oneTimeIgnore.isExpiredAt(LocalDateTime.of(2026, 12, 31, 11, 5), cal))
+        assertFalse(oneTimeIgnore.isExpiredAt(LocalDateTime.of(2026, 12, 31, 10, 30), cal))
+        assertEquals(LocalDate.of(2027, 1, 4), oneTimeFollowExchange.effectiveOneTimeDate(cal))
+        assertTrue(
+            ZjuBellSchedule.evaluatePollingWindow(
+                slots = emptyList(),
+                now = LocalDateTime.of(2027, 1, 4, 15, 30),
+                customWindows = listOf(oneTimeFollowExchange),
+                calendar = cal
+            ).isActiveNow
+        )
+        assertNull(oneTimeFollowHoliday.effectiveOneTimeDate(cal))
+
+        // 4. 超过 14 天之后的未来一次性时段仍可正确算出下次自动开启时间
+        val farFutureOnce = CustomPollingWindow(
+            id = "cw_far",
+            label = "期末答辩",
+            startMinuteOfDay = 9 * 60,
+            endMinuteOfDay = 11 * 60,
+            followCalendarAdjustment = false,
+            isOneTime = true,
+            oneTimeDateIso = "2027-01-25"
+        )
+        val farEval = ZjuBellSchedule.evaluatePollingWindow(
+            slots = emptyList(),
+            now = LocalDateTime.of(2027, 1, 1, 8, 0),
+            customWindows = listOf(farFutureOnce),
+            calendar = cal
+        )
+        assertFalse(farEval.isActiveNow)
+        assertEquals("1月25日 09:00（期末答辩）", farEval.nextWindowStartLabel)
+
+        // 5. 多账号课表桶持久化解析兼容（含新字段与旧版缺省字段）
+        val bucketJson = """
+            {
+              "3000100001": {
+                "slots": [],
+                "meta": "",
+                "excludedCourses": [],
+                "customPollingWindows": [
+                  {
+                    "id": "cw_1",
+                    "label": "晚间实验",
+                    "daysOfWeek": [3, 1, 3],
+                    "startMinuteOfDay": 1140,
+                    "endMinuteOfDay": 1260,
+                    "followCalendarAdjustment": true,
+                    "isOneTime": false,
+                    "enabled": true
+                  }
+                ]
+              },
+              "3000100002": { "slots": [], "meta": "", "excludedCourses": [] }
+            }
+        """.trimIndent()
+        val parsedBuckets = SecurePrefsStore.parseScheduleBucketsJson(Gson(), bucketJson)
+        assertEquals(listOf(1, 3), parsedBuckets["3000100001"]!!.customPollingWindows.single().daysOfWeek)
+        assertTrue(parsedBuckets["3000100002"]!!.customPollingWindows.isEmpty())
+    }
+
+    @Test
+    fun testRevisedCacheCleanerIsolationAndLogRollingRetention() {
+        AppCacheCleaner.resetRuntimeFlagsForTest()
+        val root = java.nio.file.Files.createTempDirectory("tronalarm_cache_test").toFile()
+        try {
+            val cacheDir = java.io.File(root, "cache").apply { mkdirs() }
+            val extCacheDir = java.io.File(root, "ext_cache").apply { mkdirs() }
+            val extFilesDir = java.io.File(root, "ext_files").apply { mkdirs() }
+            val dataDir = java.io.File(root, "data").apply { mkdirs() }
+
+            fun writeSized(file: java.io.File, bytes: Int): java.io.File {
+                file.parentFile?.mkdirs()
+                file.writeBytes(ByteArray(bytes) { 1 })
+                return file
+            }
+
+            // 1. 构造全量目录树（验证零重复计数 + 精确保留边界）
+            writeSized(java.io.File(cacheDir, "misc.tmp"), 100)
+            writeSized(java.io.File(extCacheDir, "ext.tmp"), 200)
+            writeSized(java.io.File(cacheDir, "exported_logs/tronalarm_log_261230_010000.txt"), 300)
+
+            // 高德缓存：res920 必须保留且不计入 amapCacheBytes；data_v6/data/VMAP2 与旧 externalFilesDir/amap 计入并可清理
+            val amapRes920 = writeSized(java.io.File(cacheDir, "amap_cache/res920/style.bin"), 4000)
+            val amapDataV6 = writeSized(java.io.File(cacheDir, "amap_cache/data_v6/tile.bin"), 400)
+            val amapData = writeSized(java.io.File(cacheDir, "amap_cache/data/idx.bin"), 500)
+            val amapVmap2 = writeSized(java.io.File(cacheDir, "amap_cache/VMAP2/v.bin"), 600)
+            val legacyAmap = writeSized(java.io.File(extFilesDir, "amap/render/old.bin"), 700)
+
+            // WebView 现代与旧版缓存：仅统计 HTTP/Code Cache；严禁统计或触碰 GPUCache / Service Worker / Cookies
+            val wvModHttp = writeSized(java.io.File(cacheDir, "WebView/Default/HTTP Cache/f1"), 800)
+            val wvModCode = writeSized(java.io.File(cacheDir, "WebView/Default/Code Cache/f2"), 900)
+            val wvOrgHttp = writeSized(java.io.File(cacheDir, "org.chromium.android_webview/Default/HTTP Cache/f3"), 1000)
+            val wvOrgCode = writeSized(java.io.File(cacheDir, "org.chromium.android_webview/Default/Code Cache/f4"), 1100)
+            val wvLegacyCache = writeSized(java.io.File(dataDir, "app_webview/Default/Cache/f5"), 1200)
+            val wvLegacyCode = writeSized(java.io.File(dataDir, "app_webview/Default/Code Cache/f6"), 1300)
+            val wvLegacyRoot = writeSized(java.io.File(dataDir, "app_webview/Cache/f7"), 1400)
+            val wvGpuProtected = writeSized(java.io.File(cacheDir, "WebView/Default/GPUCache/g1"), 5000)
+            val wvSwProtected = writeSized(java.io.File(cacheDir, "WebView/Default/Service Worker/CacheStorage/s1"), 6000)
+            val wvCookiesProtected = writeSized(java.io.File(dataDir, "app_webview/Default/Cookies"), 7000)
+
+            val stats = AppCacheCleaner.inspectCacheStatsForDirs(cacheDir, extCacheDir, extFilesDir, dataDir)
+            assertEquals(100L, stats.cacheDirBytes)
+            assertEquals(200L, stats.externalCacheBytes)
+            assertEquals(300L, stats.exportedLogBytes)
+            assertEquals(1, stats.exportedLogCount)
+            assertEquals(400L + 500L + 600L + 700L, stats.amapCacheBytes)
+            assertEquals(800L + 900L + 1000L + 1100L + 1200L + 1300L + 1400L, stats.webViewCacheBytes)
+            assertEquals(
+                stats.cacheDirBytes + stats.exportedLogBytes + stats.externalCacheBytes +
+                    stats.amapCacheBytes + stats.webViewCacheBytes,
+                stats.totalBytes
+            )
+
+            // 2. 活跃保护测试：地图弹窗活跃且 Chromium 已初始化时，严禁直接删高德或 WebView 目录
+            AppCacheCleaner.cleanColdCachesForDirs(
+                cacheDir = cacheDir,
+                externalCacheDir = extCacheDir,
+                externalFilesDir = extFilesDir,
+                dataDir = dataDir,
+                skipAmapCleanup = true,
+                skipDirectWebViewFileDelete = true
+            )
+            assertTrue(amapDataV6.exists())
+            assertTrue(legacyAmap.exists())
+            assertTrue(wvModHttp.exists())
+            assertTrue(wvLegacyCache.exists())
+            assertTrue(amapRes920.exists())
+
+            // 3. 冷进程全清理测试：清掉高德可回收项与全部 7 个 WebView HTTP/Code Cache，但严格保留 res920 / GPUCache / SW / Cookies
+            val cleanRes = AppCacheCleaner.cleanColdCachesForDirs(
+                cacheDir = cacheDir,
+                externalCacheDir = extCacheDir,
+                externalFilesDir = extFilesDir,
+                dataDir = dataDir,
+                skipAmapCleanup = false,
+                skipDirectWebViewFileDelete = false
+            )
+            assertTrue(cleanRes.freedBytes > 0L)
+            assertFalse(amapDataV6.exists())
+            assertFalse(amapData.exists())
+            assertFalse(amapVmap2.exists())
+            assertFalse(legacyAmap.exists())
+            assertFalse(wvModHttp.exists())
+            assertFalse(wvModCode.exists())
+            assertFalse(wvOrgHttp.exists())
+            assertFalse(wvOrgCode.exists())
+            assertFalse(wvLegacyCache.exists())
+            assertFalse(wvLegacyCode.exists())
+            assertFalse(wvLegacyRoot.exists())
+            assertTrue("amap_cache/res920 must be preserved", amapRes920.exists())
+            assertTrue("WebView GPUCache must be untouched", wvGpuProtected.exists())
+            assertTrue("WebView Service Worker must be untouched", wvSwProtected.exists())
+            assertTrue("WebView Cookies must be untouched", wvCookiesProtected.exists())
+
+            val afterCold = AppCacheCleaner.inspectCacheStatsForDirs(cacheDir, extCacheDir, extFilesDir, dataDir)
+            assertEquals(0L, afterCold.totalBytes)
+
+            // 4. 导出诊断日志滚动保留最新 3 份（按 lastModified 降序、文件名降序；不误删非日志文件）
+            val logDir = java.io.File(cacheDir, DiagnosticLogExporter.EXPORT_DIR_NAME).apply { mkdirs() }
+            val f1 = writeSized(java.io.File(logDir, "tronalarm_log_261230_010001.txt"), 10).apply { setLastModified(1000L) }
+            val f2 = writeSized(java.io.File(logDir, "tronalarm_log_261230_010002.txt"), 10).apply { setLastModified(2000L) }
+            val f3 = writeSized(java.io.File(logDir, "tronalarm_log_261230_010003.txt"), 10).apply { setLastModified(3000L) }
+            val f4 = writeSized(java.io.File(logDir, "tronalarm_log_261230_010004.txt"), 10).apply { setLastModified(3000L) }
+            val f5 = writeSized(java.io.File(logDir, "tronalarm_log_261230_010005.txt"), 10).apply { setLastModified(5000L) }
+            val unrelated = writeSized(java.io.File(logDir, "notes.txt"), 10)
+
+            val pruned = DiagnosticLogExporter.pruneOldExportedLogs(logDir, keepCount = 3)
+            assertEquals(2, pruned)
+            assertFalse(f1.exists())
+            assertFalse(f2.exists())
+            assertTrue(f3.exists())
+            assertTrue(f4.exists())
+            assertTrue(f5.exists())
+            assertTrue(unrelated.exists())
+
+            // 5. 进程存活时长格式化
+            assertEquals("45s", DiagnosticLogExporter.formatProcessUptime(45_000L))
+            assertEquals("12m 5s", DiagnosticLogExporter.formatProcessUptime((12 * 60 + 5) * 1000L))
+            assertEquals("2h 10m", DiagnosticLogExporter.formatProcessUptime((2 * 3600 + 10 * 60) * 1000L))
+            assertEquals("1d 3h 5m", DiagnosticLogExporter.formatProcessUptime((27 * 3600 + 5 * 60) * 1000L))
+        } finally {
+            root.deleteRecursively()
+            AppCacheCleaner.resetRuntimeFlagsForTest()
+        }
+    }
+
+    @Test
+    fun testBrowserDesktopUserAgentHasNoAndroidIdentifierAndConfigRoundTrip() {
+        val desktopUa = io.github.genzju.tronalarm.ui.BrowserUserAgentHelper.resolveUserAgent(desktopMode = true)
+        val mobileUa = io.github.genzju.tronalarm.ui.BrowserUserAgentHelper.resolveUserAgent(desktopMode = false)
+
+        // 电脑端 UA 必须纯桌面标识：严格不包含 Android / Mobile / wv，且包含桌面平台与 Chrome 标识
+        assertFalse(
+            "Desktop UA must not contain Android/Mobile/wv: $desktopUa",
+            io.github.genzju.tronalarm.ui.BrowserUserAgentHelper.containsMobileOrAndroidIdentifier(desktopUa)
+        )
+        assertTrue(desktopUa.contains("Windows NT"))
+        assertTrue(desktopUa.contains("Chrome/"))
+        assertTrue(
+            "Mobile UA should be recognized as mobile: $mobileUa",
+            io.github.genzju.tronalarm.ui.BrowserUserAgentHelper.containsMobileOrAndroidIdentifier(mobileUa)
+        )
+
+        // 桌面视口与 JS 适配脚本包含 Win32 与 1280px 视口配置，不含 Android 标识
+        val patchJs = io.github.genzju.tronalarm.ui.BrowserUserAgentHelper.DESKTOP_MODE_PATCH_JS
+        assertTrue(patchJs.contains("Win32"))
+        assertTrue(patchJs.contains("width=1280"))
+        assertFalse(patchJs.contains("Android", ignoreCase = true))
+
+        // AppConfig.browserDesktopMode 默认关闭，切号配置合并时保持全局不变且支持 JSON 序列化/旧版平滑迁移
+        val gson = Gson()
+        val defaultCfg = AppConfig()
+        assertFalse(defaultCfg.browserDesktopMode)
+        val desktopCfg = defaultCfg.copy(browserDesktopMode = true)
+        val roundTripped = gson.fromJson(gson.toJson(desktopCfg), AppConfig::class.java)
+        assertTrue(roundTripped.browserDesktopMode)
+        val migratedLegacy = gson.fromJson("""{"studentId":"3000100001"}""", AppConfig::class.java)
+        assertFalse(migratedLegacy.browserDesktopMode)
+        val afterSwitch = SecurePrefsStore.applyProfileSettingsToConfig(
+            base = desktopCfg,
+            profile = SecurePrefsStore.StoredAccountProfileSettings(),
+            studentId = "3000100002"
+        )
+        assertTrue("browserDesktopMode must remain preserved across account switches", afterSwitch.browserDesktopMode)
+    }
+
+    @Test
+    fun testV110QuickNumberPickCalendarProbeAndCustomRingtoneFallback() {
+        // 1. 智云课堂内嵌 4 位数字签到码匹配：优先命中当前直播课程，忽略已签/非数字点名，未同名时兜底首条未签数字点名
+        fun makeTask(id: Long, title: String, isNum: Boolean, signed: Boolean, finished: Boolean = false) = RollcallTask(
+            rollcallId = id,
+            courseId = id * 10,
+            courseTitle = title,
+            title = "点名",
+            teacherName = "王老师",
+            status = if (signed) "on_call_fine" else "absent",
+            rollcallStatus = if (finished) "finished" else "in_progress",
+            isRadar = !isNum,
+            isNumber = isNum,
+            isExpired = finished,
+            source = if (isNum) "number" else "radar",
+            rollcallTime = "2026-12-31 10:00:00"
+        )
+        val tRadar = makeTask(1L, "微积分（甲）", isNum = false, signed = false)
+        val tNumSigned = makeTask(2L, "大学物理（甲）", isNum = true, signed = true)
+        val tNumOther = makeTask(3L, "离散数学", isNum = true, signed = false)
+        val tNumExact = makeTask(4L, "微积分（甲）Ⅰ", isNum = true, signed = false)
+
+        val matchedExact = io.github.genzju.tronalarm.ui.ZhiyunBrowserActivity.pickActiveNumberRollcall(
+            tasks = listOf(tRadar, tNumSigned, tNumOther, tNumExact),
+            courseTitle = "微积分(甲)I"
+        )
+        assertEquals(4L, matchedExact?.rollcallId)
+
+        val matchedFallback = io.github.genzju.tronalarm.ui.ZhiyunBrowserActivity.pickActiveNumberRollcall(
+            tasks = listOf(tRadar, tNumSigned, tNumOther),
+            courseTitle = "线性代数"
+        )
+        assertEquals(3L, matchedFallback?.rollcallId)
+
+        val matchedNone = io.github.genzju.tronalarm.ui.ZhiyunBrowserActivity.pickActiveNumberRollcall(
+            tasks = listOf(tRadar, tNumSigned, makeTask(5L, "离散数学", isNum = true, signed = false, finished = true)),
+            courseTitle = "离散数学"
+        )
+        assertNull(matchedNone)
+
+        // 2. 校历站点纳入网络诊断：校历站 WARN 时核心签到服务仍判定 coreAvailable = true，且汇总提示扩展项提醒
+        val reportWithCalWarn = NetworkConnectivityReport.summarize(
+            networkTransportLabel = "Wi-Fi",
+            checkedAtText = "10:00:00",
+            items = listOf(
+                NetworkProbeItem(NetworkConnectivityReport.ID_COURSES, "学在浙大核心接口", "courses.zju.edu.cn", NetworkProbeStatus.OK, 40, "正常"),
+                NetworkProbeItem(NetworkConnectivityReport.ID_ZJUAM, "浙大统一身份认证", "zjuam.zju.edu.cn", NetworkProbeStatus.OK, 35, "正常"),
+                NetworkProbeItem(NetworkConnectivityReport.ID_CALENDAR, "浙大校历调休服务", "calendar.celechron.top", NetworkProbeStatus.WARN, 120, "暂未发布")
+            )
+        )
+        assertTrue(reportWithCalWarn.coreAvailable)
+        assertTrue(reportWithCalWarn.overallSummary.contains("扩展接口"))
+
+        // 3. 自定义闹钟铃声候选链：自选 URI 排首位，自动去重，并逐级保留系统默认回退链
+        val chain = io.github.genzju.tronalarm.alarm.PhoneAlarmController.buildAlarmRingtoneUriStrings(
+            customUriRaw = "content://media/internal/audio/media/42",
+            defaultAlarmUri = "content://settings/system/alarm_alert",
+            systemDefaultAlarmUri = "content://settings/system/alarm_alert",
+            defaultRingtoneUri = "content://settings/system/ringtone",
+            defaultNotificationUri = "content://settings/system/notification_sound"
+        )
+        assertEquals(
+            listOf(
+                "content://media/internal/audio/media/42",
+                "content://settings/system/alarm_alert",
+                "content://settings/system/ringtone",
+                "content://settings/system/notification_sound"
+            ),
+            chain
+        )
+
+        val defaultOnlyChain = io.github.genzju.tronalarm.alarm.PhoneAlarmController.buildAlarmRingtoneUriStrings(
+            customUriRaw = "   ",
+            defaultAlarmUri = "content://settings/system/alarm_alert",
+            systemDefaultAlarmUri = null,
+            defaultRingtoneUri = "content://settings/system/ringtone",
+            defaultNotificationUri = null
+        )
+        assertEquals(
+            listOf("content://settings/system/alarm_alert", "content://settings/system/ringtone"),
+            defaultOnlyChain
+        )
+
+        // 4. AppConfig 自定义铃声字段：默认空字符串、JSON 持久化正常、切号全局保留
+        val gson = Gson()
+        val cfg = AppConfig().copy(
+            customAlarmRingtoneUri = "content://media/internal/audio/media/42",
+            customAlarmRingtoneTitle = "晨曦铃声"
+        )
+        val decoded = gson.fromJson(gson.toJson(cfg), AppConfig::class.java)
+        assertEquals("content://media/internal/audio/media/42", decoded.customAlarmRingtoneUri)
+        assertEquals("晨曦铃声", decoded.customAlarmRingtoneTitle)
+        val switched = SecurePrefsStore.applyProfileSettingsToConfig(
+            base = cfg,
+            profile = SecurePrefsStore.StoredAccountProfileSettings(),
+            studentId = "3000100009"
+        )
+        assertEquals("content://media/internal/audio/media/42", switched.customAlarmRingtoneUri)
+        assertEquals("晨曦铃声", switched.customAlarmRingtoneTitle)
     }
 }

@@ -108,6 +108,8 @@ internal suspend fun ZjuTronAlarmClient.syncCurrentSemesterSchedulesImpl(
         }
 
         val today = LocalDate.now(ZjuTronAlarmClient.SHANGHAI_ZONE)
+        // 同步课表时顺带静默拉取当前学期浙大校历（放假与调休对调），失败不阻断课表读取
+        runCatching { syncAcademicCalendarIfNeededImpl(force = false, today = today) }
         val activeTerm = resolveActiveAcademicTerm(today, handle.client)
         val collectedSlots = mutableListOf<CourseScheduleSlot>()
         val sourceNotes = mutableListOf<String>()

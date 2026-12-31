@@ -3,24 +3,31 @@ package io.github.genzju.tronalarm.data.network
 import io.github.genzju.tronalarm.data.model.NetworkConnectivityReport
 import io.github.genzju.tronalarm.data.model.NetworkProbeItem
 import io.github.genzju.tronalarm.data.model.NetworkProbeStatus
+import io.github.genzju.tronalarm.data.model.ZjuAcademicCalendarConfig
+import io.github.genzju.tronalarm.data.model.ZjuAcademicTermInfo
 import io.github.genzju.tronalarm.util.DiagnosticLogBuffer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
+import okhttp3.CookieJar
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
+import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 
 /**
- * 当前网络环境连通性诊断：并发探测学在浙大、统一身份认证、智云课堂与本科教务网，返回分项状态与耗时
+ * 当前网络环境连通性诊断：并发探测学在浙大、统一身份认证、智云课堂、教务/研究生院课表、浙大校历调休、实时中继与高德服务（9 站点），返回分项状态与耗时
  */
 internal suspend fun ZjuTronAlarmClient.runNetworkConnectivityTestImpl(
     networkTransportLabel: String
 ): NetworkConnectivityReport = withContext(Dispatchers.IO) {
     val probeClient = netDiagClient
     val noRedirectProbeClient = netDiagNoRedirectClient
+    val noCookieNoRedirectClient = noRedirectProbeClient.newBuilder()
+        .cookieJar(CookieJar.NO_COOKIES)
+        .build()
     val hasLoggedInAccount = store.hasCredentialsOrCookies()
     val base = baseUrl()
     val coursesHost = base.toHttpUrlOrNull()?.host ?: "courses.zju.edu.cn"
@@ -318,6 +325,62 @@ internal suspend fun ZjuTronAlarmClient.runNetworkConnectivityTestImpl(
             }
         }
 
+        val calendarDeferred = async(Dispatchers.IO) {
+            val term = ZjuAcademicTermInfo.currentForDate(LocalDate.now(ZjuTronAlarmClient.SHANGHAI_ZONE))
+            val calUrl = ZjuAcademicCalendarConfig.buildCalendarUrl(term.semesterId)
+            val startNs = System.nanoTime()
+            try {
+                val req = Request.Builder()
+                    .url(calUrl)
+                    .header("Accept", "application/json")
+                    .header("User-Agent", ZjuTronAlarmClient.USER_AGENT_DESKTOP)
+                    .get()
+                    .build()
+                noCookieNoRedirectClient.newCall(req).execute().use { resp ->
+                    val ms = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
+                    val body = if (resp.isSuccessful) resp.body?.string().orEmpty() else ""
+                    val validJson = resp.isSuccessful &&
+                        ZjuAcademicCalendarConfig.parseCelechronJson(term.semesterId, body) != null
+                    when {
+                        validJson -> NetworkProbeItem(
+                            id = NetworkConnectivityReport.ID_CALENDAR,
+                            name = "浙大校历调休服务",
+                            host = "calendar.celechron.top",
+                            status = NetworkProbeStatus.OK,
+                            latencyMs = ms,
+                            detail = "${term.semesterId} 校历与节假日调休数据正常可用"
+                        )
+                        resp.code == 404 -> NetworkProbeItem(
+                            id = NetworkConnectivityReport.ID_CALENDAR,
+                            name = "浙大校历调休服务",
+                            host = "calendar.celechron.top",
+                            status = NetworkProbeStatus.WARN,
+                            latencyMs = ms,
+                            detail = "站点可达，但 ${term.semesterId} 校历暂未发布 (HTTP 404)"
+                        )
+                        else -> NetworkProbeItem(
+                            id = NetworkConnectivityReport.ID_CALENDAR,
+                            name = "浙大校历调休服务",
+                            host = "calendar.celechron.top",
+                            status = NetworkProbeStatus.WARN,
+                            latencyMs = ms,
+                            detail = "校历响应异常 (HTTP ${resp.code}，将沿用本地缓存)"
+                        )
+                    }
+                }
+            } catch (e: Exception) {
+                val ms = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
+                NetworkProbeItem(
+                    id = NetworkConnectivityReport.ID_CALENDAR,
+                    name = "浙大校历调休服务",
+                    host = "calendar.celechron.top",
+                    status = NetworkProbeStatus.WARN,
+                    latencyMs = ms,
+                    detail = "暂不可达：${e.message?.take(42) ?: e.javaClass.simpleName}"
+                )
+            }
+        }
+
         val relayDeferred = async(Dispatchers.IO) {
             val cfg = store.configFlow.value
             val relayUrl = cfg.effectiveQrRelayUrl()
@@ -424,6 +487,7 @@ internal suspend fun ZjuTronAlarmClient.runNetworkConnectivityTestImpl(
             zhiyunApiDeferred.await(),
             zdbkDeferred.await(),
             yjsyDeferred.await(),
+            calendarDeferred.await(),
             relayDeferred.await(),
             amapDeferred.await()
         )

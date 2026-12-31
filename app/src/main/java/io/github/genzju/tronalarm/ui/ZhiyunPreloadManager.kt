@@ -21,6 +21,7 @@ import android.webkit.WebViewClient
 import io.github.genzju.tronalarm.data.model.ZhiyunClassroomHelper
 import io.github.genzju.tronalarm.data.network.ZjuTronAlarmClient
 import io.github.genzju.tronalarm.data.storage.SecurePrefsStore
+import io.github.genzju.tronalarm.util.AppCacheCleaner
 import io.github.genzju.tronalarm.util.DiagnosticLogBuffer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -57,6 +58,7 @@ class ZhiyunPreloadManager(
         val webView: WebView,
         val initialSession: ZjuTronAlarmClient.ZhiyunWebViewSession,
         val fromPreload: Boolean,
+        initialDesktopMode: Boolean = false,
         val createdAtMillis: Long = System.currentTimeMillis()
     ) {
         @Volatile
@@ -72,6 +74,10 @@ class ZhiyunPreloadManager(
         var isOffscreenPreload: Boolean = fromPreload
 
         @Volatile
+        var isDesktopMode: Boolean = initialDesktopMode
+            private set
+
+        @Volatile
         var isDestroyed: Boolean = false
 
         var onProgressChanged: ((Int) -> Unit)? = null
@@ -79,6 +85,17 @@ class ZhiyunPreloadManager(
         var onCanGoBackChanged: ((Boolean) -> Unit)? = null
         var onEnterCustomFullscreen: ((View, WebChromeClient.CustomViewCallback) -> Unit)? = null
         var onExitCustomFullscreen: (() -> Unit)? = null
+
+        fun switchDesktopMode(enabled: Boolean) {
+            if (isDestroyed) return
+            isDesktopMode = enabled
+            BrowserUserAgentHelper.reloadWithMode(
+                webView = webView,
+                desktopMode = enabled,
+                mobileWideViewPort = true,
+                fallbackUrl = currentUrl
+            )
+        }
 
         fun attachToActivity(activityContext: Context) {
             isOffscreenPreload = false
@@ -254,10 +271,11 @@ class ZhiyunPreloadManager(
     }
 
     /**
-     * 清理未认领的离屏预热实例（签到完成 / 账号切换 / 退出登录时立即释放）
+     * 清理未认领的离屏预热实例（签到完成 / 账号切换 / 退出登录 / 缓存清理时立即释放）。
+     * 若当前已在主线程则同步立即销毁，消除缓存清理与离屏 WebView 销毁的竞态。
      */
     fun clearUnclaimedPreload(reason: String = "manual") {
-        mainHandler.post {
+        val action = Runnable {
             activePreloadJob?.cancel()
             activePreloadJob = null
             activePreloadOwnerId = ""
@@ -269,6 +287,11 @@ class ZhiyunPreloadManager(
                 entry.destroySafely(appContext)
                 DiagnosticLogBuffer.log("ZHIYUN_PRELOAD", "已释放未认领预热 WebView（原因：$reason）")
             }
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            action.run()
+        } else {
+            mainHandler.post(action)
         }
     }
 
@@ -301,6 +324,7 @@ class ZhiyunPreloadManager(
         mainHandler.post {
             lastSyncedAccountId = null
             runCatching {
+                AppCacheCleaner.markChromiumInitialized()
                 val cm = CookieManager.getInstance()
                 cm.removeAllCookies { runCatching { cm.flush() } }
             }
@@ -312,6 +336,7 @@ class ZhiyunPreloadManager(
      * 消除首次打开 WebView 或跨账号清理旧 Cookie 时与首跳 loadUrl 的竞态与串行等待延迟。
      */
     suspend fun syncCookiesForSession(session: ZjuTronAlarmClient.ZhiyunWebViewSession) {
+        AppCacheCleaner.markChromiumInitialized()
         val cm = CookieManager.getInstance()
         cm.setAcceptCookie(true)
         val accountChanged = lastSyncedAccountId != session.ownerAccountId
@@ -367,6 +392,7 @@ class ZhiyunPreloadManager(
         pageBgArgb: Int?
     ): ManagedWebViewEntry {
         val mutableCtx = MutableContextWrapper(hostContext)
+        AppCacheCleaner.markChromiumInitialized()
         val webView = WebView(mutableCtx)
         val cm = CookieManager.getInstance()
         cm.setAcceptCookie(true)
@@ -374,6 +400,7 @@ class ZhiyunPreloadManager(
 
         // 必须在 WebView 引擎初始化完成后等待 Cookie 同步落盘，再触发首跳 loadUrl
         syncCookiesForSession(session)
+        val initialDesktopMode = prefsStore.configFlow.value.browserDesktopMode
 
         val entry = ManagedWebViewEntry(
             ownerAccountId = session.ownerAccountId,
@@ -383,7 +410,8 @@ class ZhiyunPreloadManager(
             mutableContext = mutableCtx,
             webView = webView,
             initialSession = session,
-            fromPreload = isOffscreenPreload
+            fromPreload = isOffscreenPreload,
+            initialDesktopMode = initialDesktopMode
         )
 
         var targetLivingRoomUrl: String? = session.jump.url.takeIf {
@@ -414,6 +442,7 @@ class ZhiyunPreloadManager(
             // 场景 2：网页登录账号无本地密码导致前置解析未拿到 _token，但在 WebView 完成 SSO 后 Cookie 已写入 -> 立即用新 _token 解析直播间并直达
             if (liveUrl.isNullOrBlank() && !postWebLoginResolveStarted && courseTitle.isNotBlank()) {
                 val rawCk = runCatching {
+                    AppCacheCleaner.markChromiumInitialized()
                     CookieManager.getInstance().getCookie("https://classroom.zju.edu.cn/")
                 }.getOrNull()
                 val freshToken = tronClient.extractZhiyunBearerTokenFromCookieHeader(rawCk)
@@ -460,15 +489,16 @@ class ZhiyunPreloadManager(
                 cacheMode = WebSettings.LOAD_DEFAULT
                 setGeolocationEnabled(false)
                 mediaPlaybackRequiresUserGesture = false
-                useWideViewPort = true
-                loadWithOverviewMode = true
                 setSupportZoom(true)
                 builtInZoomControls = true
                 displayZoomControls = false
                 mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-                userAgentString =
-                    "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
             }
+            BrowserUserAgentHelper.applyMode(
+                webView = this,
+                desktopMode = initialDesktopMode,
+                mobileWideViewPort = true
+            )
 
             webChromeClient = object : WebChromeClient() {
                 override fun onProgressChanged(view: WebView?, newProgress: Int) {
@@ -515,6 +545,9 @@ class ZhiyunPreloadManager(
                 override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                     super.onPageStarted(view, url, favicon)
                     view?.evaluateJavascript(BLOCK_WEB_SENSORS_JS, null)
+                    if (entry.isDesktopMode) {
+                        view?.evaluateJavascript(BrowserUserAgentHelper.DESKTOP_MODE_PATCH_JS, null)
+                    }
                     if (entry.isOffscreenPreload) {
                         view?.evaluateJavascript(PRELOAD_MUTE_JS, null)
                     }
@@ -540,6 +573,9 @@ class ZhiyunPreloadManager(
                     entry.onUrlChanged?.invoke(u)
                     entry.onCanGoBackChanged?.invoke(entry.canGoBack)
                     view?.evaluateJavascript(BLOCK_WEB_SENSORS_JS, null)
+                    if (entry.isDesktopMode) {
+                        view?.evaluateJavascript(BrowserUserAgentHelper.DESKTOP_MODE_PATCH_JS, null)
+                    }
                     if (entry.isOffscreenPreload) {
                         view?.evaluateJavascript(PRELOAD_MUTE_JS, null)
                     }
@@ -562,10 +598,12 @@ class ZhiyunPreloadManager(
 
             if (isOffscreenPreload) {
                 // 为离屏 WebView 赋予真实视口尺寸并激活渲染管线，确保 5 秒版权片头与实时转文字连接在后台正常启动
-                val wSpec = View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY)
-                val hSpec = View.MeasureSpec.makeMeasureSpec(1920, View.MeasureSpec.EXACTLY)
+                val preloadW = if (initialDesktopMode) BrowserUserAgentHelper.DESKTOP_VIEWPORT_WIDTH else 1080
+                val preloadH = if (initialDesktopMode) 800 else 1920
+                val wSpec = View.MeasureSpec.makeMeasureSpec(preloadW, View.MeasureSpec.EXACTLY)
+                val hSpec = View.MeasureSpec.makeMeasureSpec(preloadH, View.MeasureSpec.EXACTLY)
                 measure(wSpec, hSpec)
-                layout(0, 0, 1080, 1920)
+                layout(0, 0, preloadW, preloadH)
                 onResume()
             }
 

@@ -123,6 +123,7 @@ import io.github.genzju.tronalarm.ui.theme.AlarmCrimson
 import io.github.genzju.tronalarm.ui.theme.AnimatedExpandChevron
 import io.github.genzju.tronalarm.ui.theme.AppMotion
 import io.github.genzju.tronalarm.ui.theme.AppShapes
+import io.github.genzju.tronalarm.ui.theme.AppSpacing
 import io.github.genzju.tronalarm.ui.theme.ExpandableSection
 import io.github.genzju.tronalarm.ui.theme.LocalAppAnimationMode
 import io.github.genzju.tronalarm.ui.theme.appStatusColors
@@ -601,8 +602,8 @@ internal fun ZjuAndLocationTab(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+            .padding(AppSpacing.PageContentPadding),
+        verticalArrangement = Arrangement.spacedBy(AppSpacing.CardGap)
     ) {
         // 1. 浙大统一身份认证卡片
         AppCard {
@@ -904,15 +905,15 @@ internal fun ZjuAndLocationTab(
 
                 ExpandableSection(expanded = orderedAccounts.isNotEmpty()) {
                     val renderAccounts = if (orderedAccounts.isNotEmpty()) orderedAccounts else displayedAccountsSnapshot
-                    Spacer(modifier = Modifier.height(10.dp))
+                    Spacer(modifier = Modifier.height(AppSpacing.CollapsibleContentTop))
                     Text(
                         text = "已保存账号 · 快捷选号 (${renderAccounts.size})",
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Spacer(modifier = Modifier.height(AppSpacing.ItemGap))
+                    Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.ItemGap)) {
                         renderAccounts.forEach { acc ->
                             key(acc.accountId) {
                             val rowAnimMode = LocalAppAnimationMode.current
@@ -1018,7 +1019,7 @@ internal fun ZjuAndLocationTab(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(start = 10.dp, end = 2.dp, top = 4.dp, bottom = 4.dp),
+                                        .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Box(
@@ -1053,8 +1054,8 @@ internal fun ZjuAndLocationTab(
                                             text = when {
                                                 acc.needsRelogin -> "需重登"
                                                 acc.hasAuthWarning -> "异常"
-                                                acc.hasSavedPassword -> "密码"
-                                                else -> "会话"
+                                                acc.hasSavedPassword -> "直连登录"
+                                                else -> "网页登录"
                                             },
                                             fontSize = 10.sp,
                                             fontWeight = FontWeight.SemiBold,
@@ -1085,7 +1086,7 @@ internal fun ZjuAndLocationTab(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(8.dp))
+                Spacer(modifier = Modifier.height(AppSpacing.CompactGap))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween
@@ -1284,7 +1285,7 @@ internal fun ZjuAndLocationTab(
                                         .clip(AppShapes.SubCard)
                                         .background(appSubCardColor())
                                         .border(1.dp, appSubtleBorderColor(), AppShapes.SubCard)
-                                        .padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                                        .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Text(
@@ -1339,13 +1340,13 @@ internal fun ZjuAndLocationTab(
 
                     // 当前默认预设坐标简览
                     ExpandableSection(expanded = !config.useCustomDefaultLocation && !isCustomCampusSelected) {
-                        Spacer(modifier = Modifier.height(8.dp))
+                        Spacer(modifier = Modifier.height(AppSpacing.ItemGap))
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(AppShapes.Chip)
                                 .background(appSubCardColor())
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
@@ -1366,9 +1367,7 @@ internal fun ZjuAndLocationTab(
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(10.dp))
-                    AppDivider()
-                    Spacer(modifier = Modifier.height(10.dp))
+                    AppSectionDivider()
 
                     // 自定义坐标管理区（与当前选中校区绑定）
                     Row(
@@ -1392,7 +1391,7 @@ internal fun ZjuAndLocationTab(
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(8.dp))
+                    Spacer(modifier = Modifier.height(AppSpacing.ItemGap))
                     if (campusCustomLocations.isEmpty()) {
                         Box(
                             modifier = Modifier
@@ -1400,7 +1399,7 @@ internal fun ZjuAndLocationTab(
                                 .clip(AppShapes.SubCard)
                                 .background(appSubCardColor())
                                 .border(1.dp, appSubtleBorderColor(), AppShapes.SubCard)
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                                .padding(AppSpacing.SubCardPadding),
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
@@ -1411,7 +1410,7 @@ internal fun ZjuAndLocationTab(
                             )
                         }
                     } else {
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.ItemGap)) {
                             campusCustomLocations.forEach { loc ->
                                 key(loc.id) {
                                     val isLocSelected = config.useCustomDefaultLocation &&
@@ -1460,7 +1459,7 @@ internal fun ZjuAndLocationTab(
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .padding(start = 10.dp, end = 4.dp, top = 7.dp, bottom = 7.dp),
+                                                .padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
                                             Icon(
@@ -1531,9 +1530,7 @@ internal fun ZjuAndLocationTab(
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(10.dp))
-                    AppDivider()
-                    Spacer(modifier = Modifier.height(10.dp))
+                    AppSectionDivider()
 
                     // 本学期课程教学楼绑定（整合至雷达定位设置内，已去除小字）
                     Row(
@@ -1634,7 +1631,7 @@ internal fun ZjuAndLocationTab(
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .padding(vertical = 4.dp),
+                                            .padding(vertical = 6.dp),
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
@@ -1700,13 +1697,13 @@ internal fun ZjuAndLocationTab(
                                 DiagnosticLogExporter.CourseAnonymizer.normalizeCourseNameForMatch(it)
                             }.toSet()
                         }
-                        Spacer(modifier = Modifier.height(8.dp))
+                        Spacer(modifier = Modifier.height(AppSpacing.ItemGap))
                         Text(
                             text = "点击下方本学期课程为其指定专属上课教学楼：",
                             style = MaterialTheme.typography.labelMedium
                         )
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Spacer(modifier = Modifier.height(AppSpacing.ItemGap))
+                        Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.ItemGap)) {
                             displayedLoadedCourses.forEach { course ->
                                 key(course.courseId) {
                                     val isExcludedFromPolling = markExcludedCourses && (
@@ -1747,7 +1744,7 @@ internal fun ZjuAndLocationTab(
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .padding(horizontal = 12.dp, vertical = 7.dp),
+                                                .padding(horizontal = 12.dp, vertical = 8.dp),
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
                                             Icon(
@@ -1795,14 +1792,12 @@ internal fun ZjuAndLocationTab(
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(10.dp))
-                    AppDivider()
-                    Spacer(modifier = Modifier.height(10.dp))
+                    AppSectionDivider()
 
                     // 雷达定位设置导入/导出
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(AppSpacing.ItemGap)
                     ) {
                         AppOutlinedButton(
                             onClick = {
@@ -1811,7 +1806,7 @@ internal fun ZjuAndLocationTab(
                                 val ts = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyMMdd_HHmmss"))
                                 radarExportLauncher.launch("tronalarm_radar_$ts.json")
                             },
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 7.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                             modifier = Modifier.weight(1f)
                         ) {
                             Icon(Icons.Default.Upload, contentDescription = null, modifier = Modifier.size(15.dp))
@@ -1822,7 +1817,7 @@ internal fun ZjuAndLocationTab(
                             onClick = {
                                 radarImportLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
                             },
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 7.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                             modifier = Modifier.weight(1f)
                         ) {
                             Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(15.dp))

@@ -105,6 +105,7 @@ class MainActivity : ComponentActivity() {
             app.updateChecker.checkQuietlyIfDue(
                 hasNetwork = HyperOsPermissionHelper.hasActiveNetworkConnection(applicationContext)
             )
+            runCatching { app.tronClient.syncAcademicCalendarIfNeeded(force = false) }
         }
     }
 
@@ -152,8 +153,9 @@ private fun MainAppScaffold(app: ZjuRollcallApp) {
     val waitingStates by app.orchestrator.waitingStatesFlow.collectAsState()
     val courseBindings by app.prefsStore.courseBindingsFlow.collectAsState()
     val courseSchedules by app.prefsStore.courseSchedulesFlow.collectAsState()
-    val scheduleSyncMeta by app.prefsStore.scheduleSyncMetaFlow.collectAsState()
     val excludedPollingCourses by app.prefsStore.excludedPollingCoursesFlow.collectAsState()
+    val customPollingWindows by app.prefsStore.customPollingWindowsFlow.collectAsState()
+    val academicCalendar by app.prefsStore.academicCalendarFlow.collectAsState()
     val savedAccounts by app.prefsStore.savedAccountsFlow.collectAsState()
     val activeAccountId by app.prefsStore.activeAccountIdFlow.collectAsState()
     val history by app.prefsStore.historyFlow.collectAsState()
@@ -280,8 +282,9 @@ private fun MainAppScaffold(app: ZjuRollcallApp) {
                         exams = activeExams,
                         waitingStates = waitingStates,
                         courseSchedules = courseSchedules,
-                        scheduleSyncMeta = scheduleSyncMeta,
                         excludedPollingCourses = excludedPollingCourses,
+                        customPollingWindows = customPollingWindows,
+                        academicCalendar = academicCalendar,
                         shouldPlayInitialSelfCheckPop = !selfCheckInitialPopDone,
                         onInitialSelfCheckPopConsumed = { selfCheckInitialPopDone = true },
                         onToggleService = { enable ->

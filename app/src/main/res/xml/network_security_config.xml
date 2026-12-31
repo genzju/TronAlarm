@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!-- 全局默认禁止明文 HTTP；仅对只读公开浙大校历静态 JSON 域名单独放行（零 Cookie / 零凭据） -->
+    <base-config cleartextTrafficPermitted="false" />
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">calendar.celechron.top</domain>
+    </domain-config>
+</network-security-config>

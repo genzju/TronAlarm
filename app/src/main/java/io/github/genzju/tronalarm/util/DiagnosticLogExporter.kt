@@ -5,6 +5,7 @@ import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
+import android.os.SystemClock
 import androidx.core.content.FileProvider
 import io.github.genzju.tronalarm.BuildConfig
 import io.github.genzju.tronalarm.ZjuRollcallApp
@@ -14,6 +15,7 @@ import io.github.genzju.tronalarm.service.DailyOnlineCheckScheduler
 import java.io.File
 import java.nio.charset.StandardCharsets
 import java.time.Instant
+import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -48,6 +50,50 @@ object DiagnosticLogBuffer {
  */
 object DiagnosticLogExporter {
     const val EXPORT_DIR_NAME = "exported_logs"
+    internal const val MAX_RETAINED_EXPORT_LOGS = 3
+    private const val EXPORT_LOG_PREFIX = "tronalarm_log_"
+    private const val EXPORT_LOG_SUFFIX = ".txt"
+
+    internal fun formatProcessUptime(uptimeMs: Long): String {
+        val totalSec = (uptimeMs / 1000L).coerceAtLeast(0L)
+        val days = totalSec / 86400L
+        val hours = (totalSec % 86400L) / 3600L
+        val mins = (totalSec % 3600L) / 60L
+        val secs = totalSec % 60L
+        return when {
+            days > 0L -> "${days}d ${hours}h ${mins}m"
+            hours > 0L -> "${hours}h ${mins}m"
+            mins > 0L -> "${mins}m ${secs}s"
+            else -> "${secs}s"
+        }
+    }
+
+    /**
+     * 滚动清理导出日志目录：仅筛选 tronalarm_log_*.txt 文件，按 lastModified 降序、文件名降序保留最新 keepCount 份。
+     */
+    internal fun pruneOldExportedLogs(dir: File, keepCount: Int = MAX_RETAINED_EXPORT_LOGS): Int {
+        if (!dir.exists() || !dir.isDirectory) return 0
+        val safeKeep = keepCount.coerceAtLeast(1)
+        val logFiles = dir.listFiles()
+            ?.filter { f ->
+                f.isFile &&
+                    f.name.startsWith(EXPORT_LOG_PREFIX) &&
+                    f.name.endsWith(EXPORT_LOG_SUFFIX)
+            }
+            ?.sortedWith(
+                compareByDescending<File> { it.lastModified() }
+                    .thenByDescending { it.name }
+            )
+            ?: return 0
+        if (logFiles.size <= safeKeep) return 0
+        var deleted = 0
+        for (oldFile in logFiles.drop(safeKeep)) {
+            if (runCatching { oldFile.delete() }.getOrDefault(false)) {
+                deleted++
+            }
+        }
+        return deleted
+    }
 
     private val fileTimeFmt = DateTimeFormatter.ofPattern("yyMMdd_HHmmss")
     private val exportDisplayTimeFmt = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")
@@ -242,6 +288,9 @@ object DiagnosticLogExporter {
         val schedules = app.prefsStore.courseSchedulesFlow.value
         val scheduleMeta = app.prefsStore.scheduleSyncMetaFlow.value
         val excluded = app.prefsStore.excludedPollingCoursesFlow.value
+        val customWindows = app.prefsStore.customPollingWindowsFlow.value
+        val academicCalendar = app.prefsStore.academicCalendarFlow.value
+        val todayAdj = academicCalendar?.resolveDate(LocalDate.now())
         val activeSlots = ZjuBellSchedule.filterSelectedSlots(schedules, excluded)
         val totalCourseNames = schedules.map { it.courseName }.distinct()
         val selectedCourseCount = totalCourseNames.count { it !in excluded }
@@ -283,11 +332,27 @@ object DiagnosticLogExporter {
             }
         }.getOrDefault("未知")
 
+        val processUptimeMs = (SystemClock.elapsedRealtime() - app.processStartElapsedRealtimeMs).coerceAtLeast(0L)
+        val processUptimeText = formatProcessUptime(processUptimeMs)
+        val activeSummaryForOverview = savedAccounts.firstOrNull { it.accountId == activeAccountId }
+        val accountHealthTag = when {
+            activeAccountId.isBlank() -> "未登录"
+            activeSummaryForOverview?.needsRelogin == true -> "需重登"
+            activeSummaryForOverview?.hasAuthWarning == true -> "告警"
+            else -> "正常"
+        }
+        val netHealthTag = lastNetReport?.let { if (it.coreAvailable) "核心可达" else "核心异常" } ?: "未测"
+
         sb.appendLine("====================")
         sb.appendLine("TronAlarm_ZJU - 诊断日志")
         sb.appendLine("====================")
+        sb.appendLine(
+            "健康速览: v${BuildConfig.VERSION_NAME} | 进程存活=$processUptimeText | 守护=${if (runtime.isServiceRunning) "运行中" else "已暂停"} | " +
+                "核心权限=${if (selfCheck.coreAllGood) "通过" else "待补"} | 账号=$accountHealthTag(${savedAccounts.size}) | " +
+                "网络=$netHealthTag | 缓存=${cacheStats?.let { AppCacheCleaner.formatBytes(it.totalBytes) } ?: "未知"}"
+        )
         sb.appendLine("导出时间: ${now.format(exportDisplayTimeFmt)} (${ZoneId.systemDefault().id})")
-        sb.appendLine("应用版本: ${BuildConfig.VERSION_NAME} (code=${BuildConfig.VERSION_CODE})")
+        sb.appendLine("应用版本: ${BuildConfig.VERSION_NAME} (code=${BuildConfig.VERSION_CODE}) | 进程启动=${entryTimeFmt.format(Instant.ofEpochMilli(app.processStartEpochMillis))} (存活=$processUptimeText)")
         sb.appendLine("设备型号: ${Build.BRAND} ${Build.MODEL} (Android ${Build.VERSION.RELEASE}, SDK ${Build.VERSION.SDK_INT}, HyperOS=${selfCheck.isXiaomiDevice})")
         sb.appendLine("网络环境: $networkTransport | 省电模式=${pm?.isPowerSaveMode == true} | 铃声模式=$ringerModeText | 闹钟声道音量=$alarmVolText")
         sb.appendLine("无限制省电: ${if (selfCheck.ignoringBatteryOpt) "已允许" else "未允许"} | 发送通知: ${if (selfCheck.notificationsAllowed) "已允许" else "未允许"} | 全屏闹钟意图: ${if (selfCheck.fullScreenIntentAllowed) "已允许" else "未允许"}")
@@ -297,10 +362,12 @@ object DiagnosticLogExporter {
         cacheStats?.let { cs ->
             sb.appendLine(
                 "缓存统计: 总计=${AppCacheCleaner.formatBytes(cs.totalBytes)} " +
-                    "(cacheDir=${AppCacheCleaner.formatBytes(cs.cacheDirBytes)}, " +
+                    "(otherCache=${AppCacheCleaner.formatBytes(cs.cacheDirBytes)}, " +
+                    "exportedLog=${AppCacheCleaner.formatBytes(cs.exportedLogBytes)}/${cs.exportedLogCount}份, " +
                     "externalCache=${AppCacheCleaner.formatBytes(cs.externalCacheBytes)}, " +
+                    "amapCache=${AppCacheCleaner.formatBytes(cs.amapCacheBytes)}, " +
                     "webViewCache=${AppCacheCleaner.formatBytes(cs.webViewCacheBytes)}, " +
-                    "logFile=${AppCacheCleaner.formatBytes(cs.exportedLogBytes)})"
+                    "chromiumActive=${AppCacheCleaner.isChromiumInitialized()})"
             )
         }
         val lastDailyDate = app.prefsStore.getLastDailyOnlineCheckDate().ifBlank { "(尚未执行)" }
@@ -335,15 +402,50 @@ object DiagnosticLogExporter {
         }
         sb.appendLine("普通自动签: ${config.autoSignNormal} | 雷达自动签: ${config.autoSignRadar} | 雷达超距扫描: ${config.tryFallbackPresetsOnRadarFail} | 数字闹钟: ${config.alarmOnNumberRollcall} | 扫码闹钟: ${config.alarmOnQrRollcall} | 测试提醒: ${config.monitorExamReminder} | 等待门槛: $waitDesc | 智云预热: $preloadDesc")
         val activeCustom = config.resolveSelectedCustomLocation()
-        val customCampusPart = if (config.customCampusName.isNotBlank()) ", 自定义校区=${config.customCampusName}" else ""
-        sb.appendLine("所选校区: ${config.selectedCampus}$customCampusPart | 默认预设ID: ${config.defaultPresetId} | 使用自定义坐标: ${config.useCustomDefaultLocation} (已保存=${config.savedCustomLocations.size}个, 当前=${activeCustom?.let { "${it.campus}·${it.name}(${it.latitude},${it.longitude})" } ?: "无"})")
+        val activeCustomIdx = if (activeCustom != null) {
+            config.savedCustomLocations.indexOfFirst { it.id == activeCustom.id }.takeIf { it >= 0 }?.plus(1)
+        } else {
+            null
+        }
+        val customCampusPart = if (config.customCampusName.isNotBlank()) ", 自定义校区=#CustomCampus" else ""
+        val activeCustomDesc = activeCustom?.let {
+            val tag = activeCustomIdx?.let { i -> "#CustomLoc$i" } ?: "#CustomLoc"
+            "${it.campus}·$tag(${it.latitude},${it.longitude})"
+        } ?: "无"
+        sb.appendLine("所选校区: ${config.selectedCampus}$customCampusPart | 默认预设ID: ${config.defaultPresetId} | 使用自定义坐标: ${config.useCustomDefaultLocation} (已保存=${config.savedCustomLocations.size}个, 当前=$activeCustomDesc)")
         if (presetOverrides.isNotEmpty()) {
             val ovDesc = presetOverrides.values.joinToString("; ") { "${it.presetId}=(${it.latitude},${it.longitude})" }
             sb.appendLine("预设经纬度微调覆盖(${presetOverrides.size}): $ovDesc")
         }
         sb.appendLine("课表同步: ${totalCourseNames.size} 门课程 / ${schedules.size} 个时段 | 已勾选轮询: $selectedCourseCount 门 / ${activeSlots.size} 个时段")
         if (scheduleMeta.isNotBlank()) {
-            sb.appendLine("课表元信息: $scheduleMeta")
+            sb.appendLine("课表元信息: ${scheduleMeta.replace('\n', ' ')}")
+        }
+        if (academicCalendar != null) {
+            val calFetchedAt = if (academicCalendar.fetchedAtMillis > 0L) {
+                entryTimeFmt.format(Instant.ofEpochMilli(academicCalendar.fetchedAtMillis))
+            } else {
+                "未知"
+            }
+            val todayCalDesc = todayAdj?.guardNoticeText ?: "正常行课"
+            sb.appendLine(
+                "校历调休: ${academicCalendar.semesterId} (${academicCalendar.sourceLabel}, " +
+                    "假期=${academicCalendar.holidays.size}天, 调休=${academicCalendar.exchanges.size}组, 更新=$calFetchedAt) | 今日=$todayCalDesc"
+            )
+        } else {
+            sb.appendLine("校历调休: (尚未同步，按自然星期轮询)")
+        }
+        val enabledCustomCount = customWindows.count { it.enabled }
+        sb.appendLine(
+            "自定义课表外时段: ${customWindows.size} 条（启用=$enabledCustomCount, 周期=${customWindows.count { !it.isOneTime }}, 一次性=${customWindows.count { it.isOneTime }}）"
+        )
+        customWindows.forEachIndexed { idx, cw ->
+            val stateTag = when {
+                !cw.enabled -> "关闭"
+                cw.isExpiredAt(now, academicCalendar) -> "已过期"
+                else -> "生效"
+            }
+            sb.appendLine("  #Custom${idx + 1} [$stateTag] ${cw.scheduleSummaryText()}")
         }
         if (schedules.isNotEmpty()) {
             val byDow = (1..7).mapNotNull { dow ->
@@ -367,7 +469,7 @@ object DiagnosticLogExporter {
             savedAccounts.forEachIndexed { idx, acc ->
                 val isActive = acc.accountId == activeAccountId
                 val roleStr = if (isActive) "活跃" else "待命"
-                val authMode = if (acc.hasSavedPassword) "密码+会话" else if (acc.hasSavedCookies) "仅会话" else "无凭证"
+                val authMode = if (acc.hasSavedPassword) "直连登录" else if (acc.hasSavedCookies) "网页登录" else "无凭证"
                 val statusStr = when {
                     acc.needsRelogin -> "红·需重登(失败=${acc.consecutiveAuthFailures},明确=${acc.consecutiveDefinitiveAuthFailures},原因=${acc.reloginReason.ifBlank { "未知" }})"
                     acc.hasAuthWarning -> "黄·异常(失败=${acc.consecutiveAuthFailures},明确=${acc.consecutiveDefinitiveAuthFailures})"
@@ -441,10 +543,11 @@ object DiagnosticLogExporter {
         if (!dir.exists()) {
             dir.mkdirs()
         }
-        val fileName = "tronalarm_log_${LocalDateTime.now().format(fileTimeFmt)}.txt"
+        val fileName = "$EXPORT_LOG_PREFIX${LocalDateTime.now().format(fileTimeFmt)}$EXPORT_LOG_SUFFIX"
         val file = File(dir, fileName)
         val report = buildLogReport(context, app)
         file.writeText(report, StandardCharsets.UTF_8)
+        pruneOldExportedLogs(dir, keepCount = MAX_RETAINED_EXPORT_LOGS)
         return file to report
     }
 

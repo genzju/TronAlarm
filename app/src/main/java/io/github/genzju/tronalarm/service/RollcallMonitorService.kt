@@ -64,6 +64,8 @@ class RollcallMonitorService : Service() {
         val intervalSec: Int,
         val schedulesHash: Int,
         val excludedCourses: Set<String>,
+        val customWindowsHash: Int,
+        val calendarHash: Int,
         val activeAccountId: String,
         val monitorExamReminder: Boolean,
         val needsRelogin: Boolean,
@@ -193,6 +195,22 @@ class RollcallMonitorService : Service() {
                     val activeAccountId = app.prefsStore.activeAccountIdFlow.value
                     var slots = app.prefsStore.courseSchedulesFlow.value
                     val excludedCourses = app.prefsStore.excludedPollingCoursesFlow.value
+                    val customWindows = app.prefsStore.customPollingWindowsFlow.value
+                    // 按需后台刷新当学期校历（24h 缓存命中直接零开销返回，不阻塞轮询）
+                    val existingCalendar = app.prefsStore.academicCalendarFlow.value
+                    val todayDate = LocalDateTime.now().toLocalDate()
+                    val expectedSemesterId = io.github.genzju.tronalarm.data.model.ZjuAcademicTermInfo
+                        .currentForDate(todayDate).semesterId
+                    if (existingCalendar == null ||
+                        existingCalendar.semesterId != expectedSemesterId ||
+                        (System.currentTimeMillis() - existingCalendar.fetchedAtMillis) >= 24L * 60L * 60L * 1000L
+                    ) {
+                        serviceScope.launch(Dispatchers.IO) {
+                            runCatching { app.tronClient.syncAcademicCalendarIfNeeded(force = false) }
+                        }
+                    }
+                    val calendar = app.prefsStore.academicCalendarFlow.value
+                    val todayCalendarAdj = calendar?.resolveDate(todayDate)
 
                     if (!app.prefsStore.hasCredentialsOrCookies()) {
                         inActivePollingWindow = false
@@ -216,6 +234,8 @@ class RollcallMonitorService : Service() {
                                 intervalSec = intervalSec,
                                 schedulesHash = slots.hashCode(),
                                 excludedCourses = excludedCourses,
+                                customWindowsHash = customWindows.hashCode(),
+                                calendarHash = calendar.hashCode(),
                                 activeAccountId = activeAccountId,
                                 needsRelogin = false
                             ),
@@ -248,6 +268,8 @@ class RollcallMonitorService : Service() {
                                 intervalSec = intervalSec,
                                 schedulesHash = slots.hashCode(),
                                 excludedCourses = excludedCourses,
+                                customWindowsHash = customWindows.hashCode(),
+                                calendarHash = calendar.hashCode(),
                                 activeAccountId = activeAccountId,
                                 needsRelogin = true
                             ),
@@ -277,20 +299,25 @@ class RollcallMonitorService : Service() {
                         }
 
                         val activeSlots = ZjuBellSchedule.filterSelectedSlots(slots, excludedCourses)
+                        val enabledCustomWindows = customWindows.filter { it.enabled }
+                        val latestCalendar = app.prefsStore.academicCalendarFlow.value
                         val eval = ZjuBellSchedule.evaluatePollingWindow(
                             slots = activeSlots,
                             now = LocalDateTime.now(),
-                            bufferMinutes = ZjuBellSchedule.DEFAULT_BUFFER_MINUTES
+                            bufferMinutes = ZjuBellSchedule.DEFAULT_BUFFER_MINUTES,
+                            customWindows = enabledCustomWindows,
+                            calendar = latestCalendar
                         )
+                        val calTagPrefix = eval.todayAdjustment?.compactNotificationTag?.let { "$it · " }.orEmpty()
 
                         if (!eval.isActiveNow) {
                             inActivePollingWindow = false
                             consecutiveNetworkFailures.set(0)
                             val (standbyMsg, standbyKind) = when {
-                                slots.isEmpty() ->
-                                    "尚未读取本学期课表，请前往「签到守护 -> 签到设置」点击读取上课时间" to ScheduleWindowStateKind.WARNING
-                                activeSlots.isEmpty() ->
-                                    "未勾选任何轮询课程，请前往「签到守护 -> 签到设置」勾选课程并保存" to ScheduleWindowStateKind.STANDBY
+                                slots.isEmpty() && enabledCustomWindows.isEmpty() ->
+                                    "尚未读取本学期课表，请前往「签到守护 -> 轮询设置」读取上课时间或添加自定义时段" to ScheduleWindowStateKind.WARNING
+                                activeSlots.isEmpty() && enabledCustomWindows.isEmpty() ->
+                                    "未勾选任何轮询课程，请前往「签到守护 -> 轮询设置」勾选课程并保存" to ScheduleWindowStateKind.STANDBY
                                 else ->
                                     "非上课时段待机中 · 下次自动开启时段\n${eval.nextWindowStartLabel ?: "待定"}" to ScheduleWindowStateKind.STANDBY
                             }
@@ -300,7 +327,7 @@ class RollcallMonitorService : Service() {
                             app.orchestrator.setScheduleWindowStatus(standbyMsg, standbyKind)
                             notifyMonitorIfChanged(
                                 nm = nm,
-                                statusLine = standbyMsg,
+                                statusLine = "$calTagPrefix$standbyMsg",
                                 subLine = "上课期间(±5min)轮询模式 · 课堂时段每 ${intervalSec}s 巡检"
                             )
                             val plan = computeStandbySleepPlan(
@@ -315,6 +342,8 @@ class RollcallMonitorService : Service() {
                                     intervalSec = intervalSec,
                                     schedulesHash = slots.hashCode(),
                                     excludedCourses = excludedCourses,
+                                    customWindowsHash = customWindows.hashCode(),
+                                    calendarHash = latestCalendar.hashCode(),
                                     activeAccountId = activeAccountId,
                                     needsRelogin = false
                                 ),
@@ -324,18 +353,22 @@ class RollcallMonitorService : Service() {
                         } else {
                             cancelStandbyWakeAlarm()
                             acquireServiceWakeLock()
+                            val activeCustom = eval.activeCustomWindow
                             val activeSlot = eval.activeSlot
-                            val activeNote = if (activeSlot != null) {
-                                "课堂时段轮询中：《${activeSlot.courseName}》(${activeSlot.pollWindowRangeText})"
-                            } else {
-                                "课堂时段轮询中"
+                            val activeNote = when {
+                                activeCustom != null ->
+                                    "自定义时段轮询中：${activeCustom.displayTitle} (${activeCustom.timeRangeText})"
+                                activeSlot != null ->
+                                    "课堂时段轮询中：《${activeSlot.courseName}》(${activeSlot.pollWindowRangeText})"
+                                else ->
+                                    "课堂时段轮询中"
                             }
                             if (app.orchestrator.runtimeStateFlow.value.scheduleWindowStatus != activeNote) {
                                 DiagnosticLogBuffer.log("SCHEDULE", activeNote)
                             }
                             app.orchestrator.setScheduleWindowStatus(activeNote, ScheduleWindowStateKind.ACTIVE_CLASS)
-                            // 零流量课前会话/URL 热身（不创建 WebView，不拉视频流，仅预缓存智云 _token 与直播间链接）
-                            if (activeSlot != null) {
+                            // 零流量课前会话/URL 热身（不创建 WebView，不拉视频流，仅预缓存智云 _token 与直播间链接；仅针对真实课表课程）
+                            if (activeCustom == null && activeSlot != null) {
                                 val slotKey = "$activeAccountId|${activeSlot.courseName}|${activeSlot.startMinuteOfDay}"
                                 if (slotKey != lastWarmedZhiyunSlotKey) {
                                     lastWarmedZhiyunSlotKey = slotKey
@@ -380,6 +413,7 @@ class RollcallMonitorService : Service() {
                         netFailStreak >= NETWORK_BACKOFF_FAILURE_THRESHOLD &&
                         effectiveIntervalSec > intervalSec
 
+                    val notifCalPrefix = todayCalendarAdj?.compactNotificationTag?.let { "$it · " }.orEmpty()
                     val statusLine = when {
                         rt.lastError != null -> "轮询异常：${rt.lastError.take(28)}"
                         firstWaiting != null -> firstWaiting.progressBanner
@@ -387,8 +421,8 @@ class RollcallMonitorService : Service() {
                             "$activeCount 场签到 & $alertExamCount 场考试待处理 · 已自动签 ${rt.autoSuccessCount} 次"
                         activeCount > 0 -> "检测到 $activeCount 场进行中签到 · 已自动签 ${rt.autoSuccessCount} 次"
                         alertExamCount > 0 -> "检测到 $alertExamCount 场进行中待作答考试/测试"
-                        rt.scheduleWindowStatus != null -> "${rt.scheduleWindowStatus} · 最近 ${rt.lastPollTime}"
-                        else -> "守护正常 · 最近检查 ${rt.lastPollTime} · 已自动签 ${rt.autoSuccessCount} 次"
+                        rt.scheduleWindowStatus != null -> "$notifCalPrefix${rt.scheduleWindowStatus} · 最近 ${rt.lastPollTime}"
+                        else -> "${notifCalPrefix}守护正常 · 最近检查 ${rt.lastPollTime} · 已自动签 ${rt.autoSuccessCount} 次"
                     }
 
                     val modeTag = if (mode == PollingScheduleMode.CLASS_TIME_WINDOW) "上课时段(±5m)" else "全时段"
@@ -411,6 +445,7 @@ class RollcallMonitorService : Service() {
                     val sleepMs = (baseMs + jitterMs).coerceAtLeast(3500L)
                     val currentNeedsRelogin = app.prefsStore.savedAccountsFlow.value
                         .firstOrNull { it.accountId == activeAccountId }?.needsRelogin == true
+                    val latestCalHash = app.prefsStore.academicCalendarFlow.value.hashCode()
                     waitForDelayOrSettingChange(
                         sleepMs = sleepMs,
                         initialState = snapshotLoopState(
@@ -418,6 +453,8 @@ class RollcallMonitorService : Service() {
                             intervalSec = intervalSec,
                             schedulesHash = slots.hashCode(),
                             excludedCourses = excludedCourses,
+                            customWindowsHash = customWindows.hashCode(),
+                            calendarHash = latestCalHash,
                             activeAccountId = activeAccountId,
                             needsRelogin = currentNeedsRelogin
                         ),
@@ -439,6 +476,8 @@ class RollcallMonitorService : Service() {
         intervalSec: Int,
         schedulesHash: Int,
         excludedCourses: Set<String>,
+        customWindowsHash: Int,
+        calendarHash: Int,
         activeAccountId: String,
         needsRelogin: Boolean
     ): MonitorLoopStateKey = MonitorLoopStateKey(
@@ -446,6 +485,8 @@ class RollcallMonitorService : Service() {
         intervalSec = intervalSec,
         schedulesHash = schedulesHash,
         excludedCourses = excludedCourses,
+        customWindowsHash = customWindowsHash,
+        calendarHash = calendarHash,
         activeAccountId = activeAccountId,
         monitorExamReminder = cfg.monitorExamReminder,
         needsRelogin = needsRelogin,
@@ -456,7 +497,7 @@ class RollcallMonitorService : Service() {
     )
 
     /**
-     * 在等待下一轮巡检或低功耗待机期间，同时监听配置、课表、勾选课程、账号状态及预唤醒信号变更，发生任意变动立即毫秒级响应
+     * 在等待下一轮巡检或低功耗待机期间，同时监听配置、课表、勾选课程、自定义时段、校历、账号状态及预唤醒信号变更，发生任意变动立即毫秒级响应
      */
     private suspend fun waitForDelayOrSettingChange(
         sleepMs: Long,
@@ -477,19 +518,29 @@ class RollcallMonitorService : Service() {
                 intervalSec = AppConfig.snapPollIntervalSeconds(cfg.pollIntervalSeconds),
                 schedulesHash = schedules.hashCode(),
                 excludedCourses = excluded,
+                customWindowsHash = app.prefsStore.customPollingWindowsFlow.value.hashCode(),
+                calendarHash = app.prefsStore.academicCalendarFlow.value.hashCode(),
                 activeAccountId = activeId,
                 needsRelogin = reloginFlag
             )
         }
+        val extraScheduleFlow = combine(
+            app.prefsStore.customPollingWindowsFlow,
+            app.prefsStore.academicCalendarFlow
+        ) { customWindows, calendar ->
+            customWindows.hashCode() to calendar.hashCode()
+        }
         withTimeoutOrNull(sleepMs) {
-            combine(coreStateFlow, wakeSignalFlow) { snapshot, wakeSeq ->
-                snapshot to wakeSeq
-            }.first { (snapshot, wakeSeq) ->
+            combine(coreStateFlow, extraScheduleFlow, wakeSignalFlow) { snapshot, (cwHash, calHash), wakeSeq ->
+                Triple(snapshot.copy(customWindowsHash = cwHash, calendarHash = calHash), wakeSeq, Unit)
+            }.first { (snapshot, wakeSeq, _) ->
                 wakeSeq != initialWakeSeq ||
                     snapshot.mode != initialState.mode ||
                     snapshot.intervalSec != initialState.intervalSec ||
                     snapshot.schedulesHash != initialState.schedulesHash ||
                     snapshot.excludedCourses != initialState.excludedCourses ||
+                    snapshot.customWindowsHash != initialState.customWindowsHash ||
+                    snapshot.calendarHash != initialState.calendarHash ||
                     snapshot.activeAccountId != initialState.activeAccountId ||
                     snapshot.monitorExamReminder != initialState.monitorExamReminder ||
                     snapshot.needsRelogin != initialState.needsRelogin ||

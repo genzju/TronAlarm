@@ -62,6 +62,7 @@ import io.github.genzju.tronalarm.ui.theme.AnimatedInlineState
 import io.github.genzju.tronalarm.ui.theme.ZjuAlarmTheme
 import io.github.genzju.tronalarm.ui.theme.resolveDarkTheme
 import io.github.genzju.tronalarm.ui.theme.unifiedBarGrayColor
+import io.github.genzju.tronalarm.util.AppCacheCleaner
 import kotlinx.coroutines.launch
 
 /**
@@ -104,6 +105,7 @@ class WebLoginActivity : ComponentActivity() {
                 var loadProgress by remember { mutableIntStateOf(10) }
                 var verifying by remember { mutableStateOf(false) }
                 var alreadyImported by remember { mutableStateOf(false) }
+                var desktopMode by remember { mutableStateOf(false) }
 
                 DisposableEffect(Unit) {
                     onDispose {
@@ -121,6 +123,7 @@ class WebLoginActivity : ComponentActivity() {
                 fun tryImportAndFinish(manualClick: Boolean) {
                     if (verifying || alreadyImported) return
                     verifying = true
+                    AppCacheCleaner.markChromiumInitialized()
                     val cm = CookieManager.getInstance()
                     cm.flush()
                     val coursesCk = cm.getCookie(cleanBase).orEmpty()
@@ -176,13 +179,34 @@ class WebLoginActivity : ComponentActivity() {
                                         fontWeight = FontWeight.Bold
                                     )
                                     Text(
-                                        text = currentUrl.removePrefix("https://").take(42),
+                                        text = (if (desktopMode) "电脑端 · " else "") +
+                                            currentUrl.removePrefix("https://").take(42),
                                         fontSize = 11.sp,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
                             },
                             actions = {
+                                DesktopModeToggleIconButton(
+                                    desktopMode = desktopMode,
+                                    onToggle = {
+                                        val next = !desktopMode
+                                        desktopMode = next
+                                        webViewRef?.let { wv ->
+                                            BrowserUserAgentHelper.reloadWithMode(
+                                                webView = wv,
+                                                desktopMode = next,
+                                                mobileWideViewPort = false,
+                                                fallbackUrl = currentUrl.ifBlank { startUrl }
+                                            )
+                                        }
+                                        scope.launch {
+                                            snackbarHostState.showInstantMessage(
+                                                if (next) "已切换至电脑端界面" else "已切回手机端界面"
+                                            )
+                                        }
+                                    }
+                                )
                                 AppIconButton(onClick = { webViewRef?.reload() }) {
                                     Icon(
                                         Icons.Default.Refresh,
@@ -242,6 +266,7 @@ class WebLoginActivity : ComponentActivity() {
                                 .fillMaxWidth()
                                 .weight(1f),
                             factory = { ctx ->
+                                AppCacheCleaner.markChromiumInitialized()
                                 WebView(ctx).apply {
                                     setBackgroundColor(pageBgArgb)
                                     layoutParams = ViewGroup.LayoutParams(
@@ -251,6 +276,7 @@ class WebLoginActivity : ComponentActivity() {
                                     isFocusable = true
                                     isFocusableInTouchMode = true
 
+                                    AppCacheCleaner.markChromiumInitialized()
                                     val cm = CookieManager.getInstance()
                                     cm.setAcceptCookie(true)
                                     cm.setAcceptThirdPartyCookies(this, true)
@@ -262,15 +288,16 @@ class WebLoginActivity : ComponentActivity() {
                                         cacheMode = WebSettings.LOAD_DEFAULT
                                         setGeolocationEnabled(false)
                                         mediaPlaybackRequiresUserGesture = true
-                                        useWideViewPort = false
-                                        loadWithOverviewMode = false
                                         setSupportZoom(true)
                                         builtInZoomControls = true
                                         displayZoomControls = false
                                         mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-                                        userAgentString =
-                                            "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
                                     }
+                                    BrowserUserAgentHelper.applyMode(
+                                        webView = this,
+                                        desktopMode = desktopMode,
+                                        mobileWideViewPort = false
+                                    )
 
                                     webChromeClient = object : WebChromeClient() {
                                         override fun onProgressChanged(view: WebView?, newProgress: Int) {
@@ -311,6 +338,9 @@ class WebLoginActivity : ComponentActivity() {
                                             super.onPageStarted(view, url, favicon)
                                             // 页面脚本执行前屏蔽陀螺仪/重力动作传感器监听，防止第三方认证页面触发澎湃OS「获取设备动作与方向」
                                             view?.evaluateJavascript(BLOCK_WEB_SENSORS_JS, null)
+                                            if (desktopMode) {
+                                                view?.evaluateJavascript(BrowserUserAgentHelper.DESKTOP_MODE_PATCH_JS, null)
+                                            }
                                         }
 
                                         override fun onPageFinished(view: WebView?, url: String?) {
@@ -319,7 +349,9 @@ class WebLoginActivity : ComponentActivity() {
                                             currentUrl = u
 
                                             view?.evaluateJavascript(BLOCK_WEB_SENSORS_JS, null)
-                                            if (u.contains("zjuam.zju.edu.cn")) {
+                                            if (desktopMode) {
+                                                view?.evaluateJavascript(BrowserUserAgentHelper.DESKTOP_MODE_PATCH_JS, null)
+                                            } else if (u.contains("zjuam.zju.edu.cn")) {
                                                 view?.evaluateJavascript(ZJUAM_MOBILE_FIX_JS, null)
                                             }
 
@@ -334,7 +366,10 @@ class WebLoginActivity : ComponentActivity() {
 
                                     webViewRef = this
                                     if (clearCookiesFirst) {
-                                        runCatching { WebStorage.getInstance().deleteAllData() }
+                                        runCatching {
+                                            AppCacheCleaner.markChromiumInitialized()
+                                            WebStorage.getInstance().deleteAllData()
+                                        }
                                         cm.removeAllCookies {
                                             cm.flush()
                                             post { loadUrl(startUrl) }

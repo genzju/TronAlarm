@@ -5,6 +5,7 @@ import androidx.compose.foundation.IndicationInstance
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.ripple.LocalRippleTheme
 import androidx.compose.material.ripple.RippleAlpha
@@ -45,6 +46,45 @@ object AppShapes {
     val SubCard = RoundedCornerShape(12.dp)
     val Chip = RoundedCornerShape(8.dp)
     val PillButton = RoundedCornerShape(10.dp)
+}
+
+/**
+ * 全局统一排版密度与间距标尺（4dp 基准网格）：
+ * - PageHorizontal (16.dp) / PageVertical (12.dp)：三个主 Tab 及独立页统一外边距
+ * - CardGap (12.dp)：所有一级卡片与模块之间统一纵向间距
+ * - CardPadding (16.dp)：常规一级卡片与可折叠卡片统一内边距
+ * - CompactCardPadding (16.dp x 12.dp)：轻量列表型一级卡片（如历史记录项）内边距
+ * - EmptyCardPadding (16.dp x 20.dp)：空状态占位卡片统一内边距
+ * - CollapsibleContentTop (10.dp)：可折叠卡片展开后标题与首段内容的统一光学顶距
+ * - SectionDividerGap (10.dp) / SubCardDividerGap (8.dp)：分隔线上下对称留白
+ * - SubCardPadding (12.dp) / SubCardItemGap (8.dp)：二级分组容器统一内边距与条目间距
+ * - ItemGap (8.dp) / CompactGap (6.dp) / TightGap (4.dp)：元素级微间距三档
+ * - SwitchRowVertical (6.dp) / SwitchRowSingleLineVertical (4.dp)：开关行统一纵向呼吸感
+ */
+object AppSpacing {
+    val PageHorizontal = 16.dp
+    val PageVertical = 12.dp
+    val PageContentPadding = PaddingValues(horizontal = PageHorizontal, vertical = PageVertical)
+
+    val CardGap = 12.dp
+    val CardPadding = 16.dp
+    val CardContentPadding = PaddingValues(CardPadding)
+    val CompactCardPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp)
+    val EmptyCardPadding = PaddingValues(horizontal = 16.dp, vertical = 20.dp)
+
+    val CollapsibleContentTop = 10.dp
+    val SectionDividerGap = 10.dp
+    val SubCardDividerGap = 8.dp
+
+    val SubCardPadding = 12.dp
+    val SubCardItemGap = 8.dp
+
+    val ItemGap = 8.dp
+    val CompactGap = 6.dp
+    val TightGap = 4.dp
+
+    val SwitchRowVertical = 6.dp
+    val SwitchRowSingleLineVertical = 4.dp
 }
 
 private val MaterialAppShapes = Shapes(

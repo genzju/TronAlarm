@@ -18,7 +18,7 @@
 
 ## 下载与安装
 
-前往 **[GitHub Releases](https://github.com/genzju/TronAlarm/releases/latest)** 下载最新版 **`app-release.apk`**（支持 Android 8.0 及以上 64 位设备；如需核对安装包完整性，可对照 Release 说明中的 SHA-256 校验值）。
+前往 **[GitHub Releases](https://github.com/genzju/TronAlarm/releases/latest)** 下载最新版 **`app-release.apk`**（支持 Android 8.0 及以上 64 位设备）。
 
 - 首次打开请按应用内「权限检查」指引开启通知、全屏闹钟及省电白名单，确保锁屏提醒正常触达。
 - 应用支持静默检测 GitHub Releases 新版本，也可在「闹钟设置 -> 更多功能 -> 检查更新」手动检查。

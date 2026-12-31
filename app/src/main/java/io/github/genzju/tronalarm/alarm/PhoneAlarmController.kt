@@ -217,7 +217,10 @@ class PhoneAlarmController(private val appContext: Context) {
         _activeAlarmFlow.value = nextActive
 
         if (shouldRing) {
-            startLoopingAlarmSound(forceHighVolume = config.forceMaxAlarmVolume)
+            startLoopingAlarmSound(
+                forceHighVolume = config.forceMaxAlarmVolume,
+                customRingtoneUri = config.customAlarmRingtoneUri
+            )
         }
         if (shouldVibrate) {
             startSosVibration()
@@ -553,7 +556,10 @@ class PhoneAlarmController(private val appContext: Context) {
     private fun authAlertNotificationId(accountId: String): Int =
         NOTIFICATION_AUTH_BASE_ID + (accountId.hashCode() and 0x7FFF)
 
-    private fun startLoopingAlarmSound(forceHighVolume: Boolean) {
+    private fun startLoopingAlarmSound(
+        forceHighVolume: Boolean,
+        customRingtoneUri: String = ""
+    ) {
         val alarmAttrs = AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_ALARM)
             .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
@@ -585,15 +591,19 @@ class PhoneAlarmController(private val appContext: Context) {
             }
         }
 
-        // 3. 多级铃声 URI 级联回退（避免默认闹钟设为“静音”或自定义铃声文件失效导致无声）
-        val candidateUris = linkedSetOf<Uri>().apply {
-            RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)?.let { add(it) }
-            Settings.System.DEFAULT_ALARM_ALERT_URI?.let { add(it) }
-            RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)?.let { add(it) }
-            RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)?.let { add(it) }
-        }
+        // 3. 多级铃声 URI 级联回退（优先播放用户自选系统闹钟铃声，若失效或静音则无缝回退至系统默认各级铃声）
+        val cleanCustomUri = customRingtoneUri.trim()
+        val candidateUriStrings = buildAlarmRingtoneUriStrings(
+            customUriRaw = cleanCustomUri,
+            defaultAlarmUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)?.toString(),
+            systemDefaultAlarmUri = Settings.System.DEFAULT_ALARM_ALERT_URI?.toString(),
+            defaultRingtoneUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)?.toString(),
+            defaultNotificationUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)?.toString()
+        )
+        var loggedCustomFallback = false
 
-        for (uri in candidateUris) {
+        for (uriStr in candidateUriStrings) {
+            val uri = runCatching { Uri.parse(uriStr) }.getOrNull() ?: continue
             val mp = MediaPlayer()
             val started = runCatching {
                 mp.setAudioAttributes(alarmAttrs)
@@ -622,6 +632,10 @@ class PhoneAlarmController(private val appContext: Context) {
                 return
             } else {
                 runCatching { mp.release() }
+                if (cleanCustomUri.isNotEmpty() && uriStr == cleanCustomUri && !loggedCustomFallback) {
+                    loggedCustomFallback = true
+                    DiagnosticLogBuffer.log("ALARM", "自定义闹钟铃声无法播放，已自动回退系统默认闹钟铃声")
+                }
             }
         }
 
@@ -872,5 +886,31 @@ class PhoneAlarmController(private val appContext: Context) {
         const val MAX_RINGING_DURATION_MS = 5 * 60 * 1000L
 
         private val SOS_VIBRATION_PATTERN = longArrayOf(0, 650, 220, 650, 220, 1100, 450)
+
+        /**
+         * 构建去重且保序的闹钟铃声 URI 候选链：自定义铃声首位优先，后续逐级回退至系统闹钟/来电/通知默认铃声
+         */
+        fun buildAlarmRingtoneUriStrings(
+            customUriRaw: String?,
+            defaultAlarmUri: String?,
+            systemDefaultAlarmUri: String?,
+            defaultRingtoneUri: String?,
+            defaultNotificationUri: String?
+        ): List<String> {
+            val ordered = linkedSetOf<String>()
+            listOf(
+                customUriRaw,
+                defaultAlarmUri,
+                systemDefaultAlarmUri,
+                defaultRingtoneUri,
+                defaultNotificationUri
+            ).forEach { raw ->
+                val clean = raw?.trim().orEmpty()
+                if (clean.isNotEmpty()) {
+                    ordered.add(clean)
+                }
+            }
+            return ordered.toList()
+        }
     }
 }

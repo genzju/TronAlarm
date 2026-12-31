@@ -12,12 +12,14 @@ import io.github.genzju.tronalarm.data.model.AutoSignWaitMode
 import io.github.genzju.tronalarm.data.model.CampusLocationPreset
 import io.github.genzju.tronalarm.data.model.CourseLocationBinding
 import io.github.genzju.tronalarm.data.model.CourseScheduleSlot
+import io.github.genzju.tronalarm.data.model.CustomPollingWindow
 import io.github.genzju.tronalarm.data.model.PollingScheduleMode
 import io.github.genzju.tronalarm.data.model.PresetCoordinateOverride
 import io.github.genzju.tronalarm.data.model.RadarLocationExportBundle
 import io.github.genzju.tronalarm.data.model.SavedAccountSummary
 import io.github.genzju.tronalarm.data.model.SavedCustomLocation
 import io.github.genzju.tronalarm.data.model.SignHistoryEntry
+import io.github.genzju.tronalarm.data.model.ZjuAcademicCalendarConfig
 import io.github.genzju.tronalarm.data.model.ZjuCampusPresets
 import io.github.genzju.tronalarm.util.DiagnosticLogBuffer
 import com.google.gson.Gson
@@ -87,12 +89,13 @@ class SecurePrefsStore(context: Context) {
     )
 
     /**
-     * 按账号隔离保存的本学期课表与勾选过滤状态
+     * 按账号隔离保存的本学期课表、勾选过滤状态与自定义课表外轮询时段
      */
     data class StoredAccountScheduleBucket(
         val slots: List<CourseScheduleSlot> = emptyList(),
         val meta: String = "",
-        val excludedCourses: List<String> = emptyList()
+        val excludedCourses: List<String> = emptyList(),
+        val customPollingWindows: List<CustomPollingWindow> = emptyList()
     )
 
     /**
@@ -173,7 +176,8 @@ class SecurePrefsStore(context: Context) {
     private data class RawStoredAccountScheduleBucket(
         val slots: List<CourseScheduleSlot?>? = null,
         val meta: String? = null,
-        val excludedCourses: List<String?>? = null
+        val excludedCourses: List<String?>? = null,
+        val customPollingWindows: List<CustomPollingWindow?>? = null
     )
 
     private data class RawRadarLocationExportBundle(
@@ -221,6 +225,12 @@ class SecurePrefsStore(context: Context) {
     private val _excludedPollingCoursesFlow = MutableStateFlow(loadExcludedPollingCoursesInternal())
     val excludedPollingCoursesFlow: StateFlow<Set<String>> = _excludedPollingCoursesFlow.asStateFlow()
 
+    private val _customPollingWindowsFlow = MutableStateFlow(loadCustomPollingWindowsInternal())
+    val customPollingWindowsFlow: StateFlow<List<CustomPollingWindow>> = _customPollingWindowsFlow.asStateFlow()
+
+    private val _academicCalendarFlow = MutableStateFlow(loadAcademicCalendarInternal())
+    val academicCalendarFlow: StateFlow<ZjuAcademicCalendarConfig?> = _academicCalendarFlow.asStateFlow()
+
     private val _historyFlow = MutableStateFlow(loadHistoryInternal())
     val historyFlow: StateFlow<List<SignHistoryEntry>> = _historyFlow.asStateFlow()
 
@@ -256,13 +266,14 @@ class SecurePrefsStore(context: Context) {
 
         // 确保当前账号已有课表与独立设置桶，平滑兼容旧版本升级
         if (activeId.isNotBlank()) {
-            if (_courseSchedulesFlow.value.isNotEmpty()) {
+            if (_courseSchedulesFlow.value.isNotEmpty() || _customPollingWindowsFlow.value.isNotEmpty()) {
                 persistScheduleBucketForAccountLocked(
                     activeId,
                     StoredAccountScheduleBucket(
                         slots = _courseSchedulesFlow.value,
                         meta = _scheduleSyncMetaFlow.value,
-                        excludedCourses = _excludedPollingCoursesFlow.value.toList()
+                        excludedCourses = _excludedPollingCoursesFlow.value.toList(),
+                        customPollingWindows = _customPollingWindowsFlow.value
                     )
                 )
             }
@@ -483,17 +494,24 @@ class SecurePrefsStore(context: Context) {
             }
             val targetAccountId = accountId.ifBlank { activeId }
             if (targetAccountId.isNotBlank()) {
+                val existingBucket = if (isForActive) null else loadScheduleBucketForAccountLocked(targetAccountId)
                 val excludedForTarget = if (isForActive) {
                     _excludedPollingCoursesFlow.value.toList()
                 } else {
-                    loadScheduleBucketForAccountLocked(targetAccountId)?.excludedCourses ?: emptyList()
+                    existingBucket?.excludedCourses ?: emptyList()
+                }
+                val customWindowsForTarget = if (isForActive) {
+                    _customPollingWindowsFlow.value
+                } else {
+                    existingBucket?.customPollingWindows ?: emptyList()
                 }
                 persistScheduleBucketForAccountLocked(
                     targetAccountId,
                     StoredAccountScheduleBucket(
                         slots = sorted,
                         meta = syncSummary,
-                        excludedCourses = excludedForTarget
+                        excludedCourses = excludedForTarget,
+                        customPollingWindows = customWindowsForTarget
                     )
                 )
             }
@@ -514,10 +532,97 @@ class SecurePrefsStore(context: Context) {
                     StoredAccountScheduleBucket(
                         slots = _courseSchedulesFlow.value,
                         meta = _scheduleSyncMetaFlow.value,
-                        excludedCourses = list
+                        excludedCourses = list,
+                        customPollingWindows = _customPollingWindowsFlow.value
                     )
                 )
             }
+        }
+    }
+
+    fun saveCustomPollingWindows(windows: List<CustomPollingWindow>) {
+        val sanitized = windows.mapNotNull { it.sanitized() }
+            .distinctBy { it.id }
+            .take(MAX_CUSTOM_POLLING_WINDOWS)
+        synchronized(vaultLock) {
+            val editor = prefs.edit()
+            if (sanitized.isEmpty()) {
+                editor.remove(KEY_CUSTOM_POLLING_WINDOWS)
+            } else {
+                editor.putString(KEY_CUSTOM_POLLING_WINDOWS, gson.toJson(sanitized))
+            }
+            editor.apply()
+            _customPollingWindowsFlow.value = sanitized
+            val activeId = _activeAccountIdFlow.value
+            if (activeId.isNotBlank()) {
+                persistCurrentScheduleToAccountLocked(activeId)
+            }
+        }
+    }
+
+    fun upsertCustomPollingWindow(window: CustomPollingWindow): Boolean {
+        val clean = window.sanitized() ?: return false
+        synchronized(vaultLock) {
+            val current = _customPollingWindowsFlow.value.toMutableList()
+            val idx = current.indexOfFirst { it.id == clean.id }
+            if (idx >= 0) {
+                current[idx] = clean
+            } else {
+                if (current.size >= MAX_CUSTOM_POLLING_WINDOWS) return false
+                current.add(clean)
+            }
+            val editor = prefs.edit()
+            editor.putString(KEY_CUSTOM_POLLING_WINDOWS, gson.toJson(current)).apply()
+            _customPollingWindowsFlow.value = current
+            val activeId = _activeAccountIdFlow.value
+            if (activeId.isNotBlank()) {
+                persistCurrentScheduleToAccountLocked(activeId)
+            }
+            return true
+        }
+    }
+
+    fun toggleCustomPollingWindow(id: String, enabled: Boolean) {
+        synchronized(vaultLock) {
+            val current = _customPollingWindowsFlow.value
+            val updated = current.map { if (it.id == id) it.copy(enabled = enabled) else it }
+            if (updated == current) return
+            prefs.edit().putString(KEY_CUSTOM_POLLING_WINDOWS, gson.toJson(updated)).apply()
+            _customPollingWindowsFlow.value = updated
+            val activeId = _activeAccountIdFlow.value
+            if (activeId.isNotBlank()) {
+                persistCurrentScheduleToAccountLocked(activeId)
+            }
+        }
+    }
+
+    fun removeCustomPollingWindow(id: String) {
+        synchronized(vaultLock) {
+            val current = _customPollingWindowsFlow.value
+            val updated = current.filterNot { it.id == id }
+            if (updated.size == current.size) return
+            val editor = prefs.edit()
+            if (updated.isEmpty()) {
+                editor.remove(KEY_CUSTOM_POLLING_WINDOWS)
+            } else {
+                editor.putString(KEY_CUSTOM_POLLING_WINDOWS, gson.toJson(updated))
+            }
+            editor.apply()
+            _customPollingWindowsFlow.value = updated
+            val activeId = _activeAccountIdFlow.value
+            if (activeId.isNotBlank()) {
+                persistCurrentScheduleToAccountLocked(activeId)
+            }
+        }
+    }
+
+    fun saveAcademicCalendar(calendar: ZjuAcademicCalendarConfig) {
+        if (!calendar.isValid()) return
+        synchronized(vaultLock) {
+            prefs.edit()
+                .putString(KEY_ACADEMIC_CALENDAR, gson.toJson(calendar))
+                .apply()
+            _academicCalendarFlow.value = calendar
         }
     }
 
@@ -905,7 +1010,8 @@ class SecurePrefsStore(context: Context) {
             StoredAccountScheduleBucket(
                 slots = _courseSchedulesFlow.value,
                 meta = _scheduleSyncMetaFlow.value,
-                excludedCourses = _excludedPollingCoursesFlow.value.toList()
+                excludedCourses = _excludedPollingCoursesFlow.value.toList(),
+                customPollingWindows = _customPollingWindowsFlow.value
             )
         )
     }
@@ -914,14 +1020,17 @@ class SecurePrefsStore(context: Context) {
         val slots = bucket?.slots ?: emptyList()
         val meta = bucket?.meta.orEmpty()
         val excluded = bucket?.excludedCourses?.toSet() ?: emptySet()
+        val customWindows = bucket?.customPollingWindows?.mapNotNull { it.sanitized() } ?: emptyList()
         val editor = prefs.edit()
         if (slots.isEmpty()) editor.remove(KEY_COURSE_SCHEDULES) else editor.putString(KEY_COURSE_SCHEDULES, gson.toJson(slots))
         if (meta.isBlank()) editor.remove(KEY_SCHEDULE_SYNC_META) else editor.putString(KEY_SCHEDULE_SYNC_META, meta)
         if (excluded.isEmpty()) editor.remove(KEY_EXCLUDED_POLLING_COURSES) else editor.putString(KEY_EXCLUDED_POLLING_COURSES, gson.toJson(excluded.toList()))
+        if (customWindows.isEmpty()) editor.remove(KEY_CUSTOM_POLLING_WINDOWS) else editor.putString(KEY_CUSTOM_POLLING_WINDOWS, gson.toJson(customWindows))
         editor.apply()
         _courseSchedulesFlow.value = slots
         _scheduleSyncMetaFlow.value = meta
         _excludedPollingCoursesFlow.value = excluded
+        _customPollingWindowsFlow.value = customWindows
     }
 
     private fun loadScheduleBucketsMapLocked(): MutableMap<String, StoredAccountScheduleBucket> {
@@ -1289,6 +1398,8 @@ class SecurePrefsStore(context: Context) {
                 customLocationConfigured = safeCustomConfigured,
                 enableAlarmVibration = safeAlarmVibration,
                 enableAlarmSound = safeAlarmSound,
+                customAlarmRingtoneUri = parsed.customAlarmRingtoneUri.orEmpty().trim(),
+                customAlarmRingtoneTitle = parsed.customAlarmRingtoneTitle.orEmpty().trim(),
                 themeMode = safeThemeMode,
                 animationMode = safeAnimationMode,
                 customQrRelayUrl = io.github.genzju.tronalarm.data.protocol.CoreProtocols
@@ -1345,6 +1456,28 @@ class SecurePrefsStore(context: Context) {
             (gson.fromJson<List<String>>(raw, type) ?: emptyList()).toSet()
         } catch (_: Exception) {
             emptySet()
+        }
+    }
+
+    private fun loadCustomPollingWindowsInternal(): List<CustomPollingWindow> {
+        val raw = prefs.getString(KEY_CUSTOM_POLLING_WINDOWS, null) ?: return emptyList()
+        return try {
+            val type = object : TypeToken<List<CustomPollingWindow?>>() {}.type
+            (gson.fromJson<List<CustomPollingWindow?>>(raw, type) ?: emptyList())
+                .mapNotNull { it?.sanitized() }
+                .distinctBy { it.id }
+                .take(MAX_CUSTOM_POLLING_WINDOWS)
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun loadAcademicCalendarInternal(): ZjuAcademicCalendarConfig? {
+        val raw = prefs.getString(KEY_ACADEMIC_CALENDAR, null) ?: return null
+        return try {
+            gson.fromJson(raw, ZjuAcademicCalendarConfig::class.java)?.takeIf { it.isValid() }
+        } catch (_: Exception) {
+            null
         }
     }
 
@@ -1432,7 +1565,10 @@ class SecurePrefsStore(context: Context) {
         private const val KEY_COURSE_SCHEDULES = "current_semester_course_schedules"
         private const val KEY_SCHEDULE_SYNC_META = "course_schedule_sync_meta"
         private const val KEY_EXCLUDED_POLLING_COURSES = "excluded_polling_courses"
+        private const val KEY_CUSTOM_POLLING_WINDOWS = "custom_polling_windows"
+        private const val KEY_ACADEMIC_CALENDAR = "zju_academic_calendar_config"
         private const val KEY_ACCOUNT_SCHEDULES_MAP = "per_account_schedule_buckets"
+        private const val MAX_CUSTOM_POLLING_WINDOWS = 30
         private const val KEY_ACCOUNT_PROFILE_SETTINGS_MAP = "per_account_profile_settings"
         private const val KEY_KNOWN_COURSE_NAMES = "known_tronalarm_course_names"
         private const val KEY_HISTORY = "sign_history_entries"
@@ -1819,7 +1955,12 @@ class SecurePrefsStore(context: Context) {
                     result[key] = StoredAccountScheduleBucket(
                         slots = bucket?.slots?.filterNotNull().orEmpty(),
                         meta = bucket?.meta.orEmpty(),
-                        excludedCourses = bucket?.excludedCourses?.filterNotNull().orEmpty()
+                        excludedCourses = bucket?.excludedCourses?.filterNotNull().orEmpty(),
+                        customPollingWindows = bucket?.customPollingWindows
+                            ?.mapNotNull { it?.sanitized() }
+                            ?.distinctBy { it.id }
+                            ?.take(MAX_CUSTOM_POLLING_WINDOWS)
+                            .orEmpty()
                     )
                 }
                 result

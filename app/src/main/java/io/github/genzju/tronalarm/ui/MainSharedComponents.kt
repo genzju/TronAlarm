@@ -114,6 +114,7 @@ import io.github.genzju.tronalarm.ui.theme.AnimatedExpandChevron
 import io.github.genzju.tronalarm.ui.theme.AnimatedInlineState
 import io.github.genzju.tronalarm.ui.theme.AppMotion
 import io.github.genzju.tronalarm.ui.theme.AppShapes
+import io.github.genzju.tronalarm.ui.theme.AppSpacing
 import io.github.genzju.tronalarm.ui.theme.ExpandableSection
 import io.github.genzju.tronalarm.ui.theme.LocalAppAnimationMode
 import io.github.genzju.tronalarm.ui.theme.appDividerColor
@@ -379,7 +380,7 @@ internal fun SettingSwitchRow(
     onCheckedChange: (Boolean) -> Unit,
     enabled: Boolean = true,
     singleLineTitle: Boolean = false,
-    verticalPadding: Dp = 8.dp,
+    verticalPadding: Dp = AppSpacing.SwitchRowVertical,
     onDisabledClick: (() -> Unit)? = null
 ) {
     val contentAlpha = if (enabled) 1f else 0.48f
@@ -401,7 +402,12 @@ internal fun SettingSwitchRow(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(end = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
             Text(
                 text = title,
                 fontWeight = FontWeight.SemiBold,
@@ -414,6 +420,7 @@ internal fun SettingSwitchRow(
                 Text(
                     text = subtitle,
                     fontSize = 12.sp,
+                    lineHeight = 16.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = contentAlpha)
                 )
             }
@@ -705,7 +712,7 @@ internal fun AnimatedInlineButtonState(
 internal fun AppCard(
     modifier: Modifier = Modifier,
     containerColor: Color = MaterialTheme.colorScheme.surface,
-    contentPadding: PaddingValues = PaddingValues(16.dp),
+    contentPadding: PaddingValues = AppSpacing.CardContentPadding,
     content: @Composable ColumnScope.() -> Unit
 ) {
     Card(
@@ -733,6 +740,14 @@ internal fun AppDivider(modifier: Modifier = Modifier) {
         modifier = modifier,
         color = appDividerColor()
     )
+}
+
+@Composable
+internal fun AppSectionDivider(
+    verticalGap: Dp = AppSpacing.SectionDividerGap,
+    modifier: Modifier = Modifier
+) {
+    AppDivider(modifier = modifier.padding(vertical = verticalGap))
 }
 
 @Composable
@@ -769,7 +784,7 @@ internal fun CollapsibleAppCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(16.dp)
+                .padding(AppSpacing.CardPadding)
         ) {
             Row(
                 modifier = Modifier
@@ -795,10 +810,12 @@ internal fun CollapsibleAppCard(
                         fontWeight = FontWeight.Bold
                     )
                     if (collapsedSummary != null) {
-                        ExpandableSection(
-                            expanded = !expanded,
-                            content = collapsedSummary
-                        )
+                        ExpandableSection(expanded = !expanded) {
+                            Column(
+                                modifier = Modifier.padding(top = 2.dp),
+                                content = collapsedSummary
+                            )
+                        }
                     }
                 }
                 AnimatedExpandChevron(
@@ -1045,8 +1062,8 @@ internal fun AppModalDialog(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                    .padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(AppSpacing.CardGap)
             ) {
                 DialogHeaderWithClose(
                     title = title,
@@ -1054,7 +1071,7 @@ internal fun AppModalDialog(
                 )
                 Column(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(AppSpacing.ItemGap),
                     content = content
                 )
                 if (actions != null) {

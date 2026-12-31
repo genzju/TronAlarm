@@ -9,6 +9,7 @@ import io.github.genzju.tronalarm.data.model.RollcallAttendanceProgress
 import io.github.genzju.tronalarm.data.model.RollcallTask
 import io.github.genzju.tronalarm.data.model.SignResult
 import io.github.genzju.tronalarm.data.model.ZhiyunJumpResult
+import io.github.genzju.tronalarm.data.model.ZjuAcademicCalendarConfig
 import io.github.genzju.tronalarm.data.model.ZjuAcademicTermInfo
 import io.github.genzju.tronalarm.data.protocol.CoreProtocols
 import io.github.genzju.tronalarm.data.storage.SecurePrefsStore
@@ -85,6 +86,10 @@ class ZjuTronAlarmClient(
     private var lastExamTodosTimeMs: Long = 0L
     private var cachedActiveExamsSnapshot: List<ExamTask> = emptyList()
     internal val zhiyunJumpCache = ConcurrentHashMap<String, Pair<Long, ZhiyunJumpResult>>()
+    @Volatile
+    internal var lastCalendarSyncFailSemesterId: String = ""
+    @Volatile
+    internal var lastCalendarSyncFailAtMs: Long = 0L
 
     data class AccountOnlineCheckResult(
         val accountId: String,
@@ -1480,6 +1485,10 @@ class ZjuTronAlarmClient(
     suspend fun syncCurrentSemesterSchedules(
         expectedAccountId: String? = null
     ): Result<List<CourseScheduleSlot>> = syncCurrentSemesterSchedulesImpl(expectedAccountId)
+
+    suspend fun syncAcademicCalendarIfNeeded(
+        force: Boolean = false
+    ): Result<ZjuAcademicCalendarConfig> = syncAcademicCalendarIfNeededImpl(force = force)
 
     /**
      * 对齐 5dbwat4/ZJU-live-better answerRadarRollcall：

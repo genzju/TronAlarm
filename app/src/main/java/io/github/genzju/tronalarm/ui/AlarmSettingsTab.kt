@@ -1,7 +1,10 @@
 package io.github.genzju.tronalarm.ui
 
+import android.app.Activity
 import android.content.Intent
+import android.media.RingtoneManager
 import android.net.Uri
+import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
@@ -33,8 +36,10 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.LightMode
+import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.NetworkCheck
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Refresh
@@ -91,6 +96,7 @@ import io.github.genzju.tronalarm.ui.theme.AlarmCrimson
 import io.github.genzju.tronalarm.ui.theme.AnimatedExpandChevron
 import io.github.genzju.tronalarm.ui.theme.AppMotion
 import io.github.genzju.tronalarm.ui.theme.AppShapes
+import io.github.genzju.tronalarm.ui.theme.AppSpacing
 import io.github.genzju.tronalarm.ui.theme.ExpandableSection
 import io.github.genzju.tronalarm.ui.theme.LocalAppAnimationMode
 import io.github.genzju.tronalarm.ui.theme.appStatusColors
@@ -195,6 +201,37 @@ internal fun AlarmSettingsTab(
         }
     }
 
+    val ringtonePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode != Activity.RESULT_OK) return@rememberLauncherForActivityResult
+        val data = result.data ?: return@rememberLauncherForActivityResult
+        val pickedUri: Uri? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            data.getParcelableExtra(RingtoneManager.EXTRA_RINGTONE_PICKED_URI, Uri::class.java)
+        } else {
+            @Suppress("DEPRECATION")
+            data.getParcelableExtra(RingtoneManager.EXTRA_RINGTONE_PICKED_URI)
+        }
+        val defaultAlarmUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+        if (pickedUri == null || (defaultAlarmUri != null && pickedUri == defaultAlarmUri)) {
+            app.prefsStore.updateConfig {
+                it.copy(customAlarmRingtoneUri = "", customAlarmRingtoneTitle = "")
+            }
+            onShowMessage("已设为系统默认闹钟铃声")
+        } else {
+            val title = runCatching {
+                RingtoneManager.getRingtone(context, pickedUri)?.getTitle(context)?.trim().orEmpty()
+            }.getOrDefault("").ifBlank { "自定义闹钟铃声" }
+            app.prefsStore.updateConfig {
+                it.copy(
+                    customAlarmRingtoneUri = pickedUri.toString(),
+                    customAlarmRingtoneTitle = title
+                )
+            }
+            onShowMessage("已选择闹钟铃声：$title")
+        }
+    }
+
     if (showAboutPrivacyDialog) {
         AboutAndPrivacyDialog(
             amapPrivacyAgreed = config.amapPrivacyAgreed,
@@ -283,8 +320,8 @@ internal fun AlarmSettingsTab(
     val histAnimMode = LocalAppAnimationMode.current
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        contentPadding = AppSpacing.PageContentPadding,
+        verticalArrangement = Arrangement.spacedBy(AppSpacing.CardGap)
     ) {
         // 1. 闹钟提醒设置（拆分为锁屏全屏弹窗 / 振动 / 闹钟响铃独立开关 + 可折叠线性滑动条一键演练测试）
         item(key = "alarm_settings_card") {
@@ -302,13 +339,12 @@ internal fun AlarmSettingsTab(
                 )
             }
         ) {
-                Spacer(modifier = Modifier.height(6.dp))
+                Spacer(modifier = Modifier.height(AppSpacing.TightGap))
 
                 SettingSwitchRow(
                     title = "锁屏全屏弹窗",
                     subtitle = "锁屏时亮屏并弹出紧急签到面板",
                     checked = config.enableFullscreenAlarm,
-                    verticalPadding = 6.dp,
                     onCheckedChange = { v ->
                         app.prefsStore.updateConfig { it.copy(enableFullscreenAlarm = v) }
                     }
@@ -317,7 +353,6 @@ internal fun AlarmSettingsTab(
                     title = "调用振动功能",
                     subtitle = "触发提醒时启用 SOS 循环强震动",
                     checked = config.enableAlarmVibration,
-                    verticalPadding = 6.dp,
                     onCheckedChange = { v ->
                         app.prefsStore.updateConfig { it.copy(enableAlarmVibration = v) }
                     }
@@ -326,7 +361,6 @@ internal fun AlarmSettingsTab(
                     title = "调用闹钟功能",
                     subtitle = "使用闹钟声道循环响铃，无视静音模式",
                     checked = config.enableAlarmSound,
-                    verticalPadding = 6.dp,
                     onCheckedChange = { v ->
                         app.prefsStore.updateConfig { it.copy(enableAlarmSound = v) }
                     }
@@ -336,16 +370,101 @@ internal fun AlarmSettingsTab(
                         title = "强制使用高音量闹钟声道",
                         subtitle = "响铃时自动拉升闹钟音量至 80%，关闭后恢复",
                         checked = config.forceMaxAlarmVolume,
-                        verticalPadding = 6.dp,
                         onCheckedChange = { v ->
                             app.prefsStore.updateConfig { it.copy(forceMaxAlarmVolume = v) }
                         }
                     )
+                    val hasCustomRingtone = config.customAlarmRingtoneUri.isNotBlank()
+                    val ringtoneDisplayName = if (hasCustomRingtone) {
+                        config.customAlarmRingtoneTitle.ifBlank { "自定义闹钟铃声" }
+                    } else {
+                        "系统默认闹钟铃声"
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = AppSpacing.SwitchRowVertical),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(end = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = "闹钟铃声",
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 14.sp,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = ringtoneDisplayName,
+                                fontSize = 12.sp,
+                                lineHeight = 16.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (hasCustomRingtone) {
+                                AppTextButton(
+                                    onClick = {
+                                        app.prefsStore.updateConfig {
+                                            it.copy(customAlarmRingtoneUri = "", customAlarmRingtoneTitle = "")
+                                        }
+                                        onShowMessage("已恢复系统默认闹钟铃声")
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                    modifier = Modifier.height(32.dp)
+                                ) {
+                                    Text("默认", fontSize = 12.sp)
+                                }
+                            }
+                            AppOutlinedButton(
+                                onClick = {
+                                    val defaultUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+                                    val existingUri = config.customAlarmRingtoneUri
+                                        .takeIf { it.isNotBlank() }
+                                        ?.let { runCatching { Uri.parse(it) }.getOrNull() }
+                                        ?: defaultUri
+                                    val pickerIntent = Intent(RingtoneManager.ACTION_RINGTONE_PICKER).apply {
+                                        putExtra(RingtoneManager.EXTRA_RINGTONE_TYPE, RingtoneManager.TYPE_ALARM)
+                                        putExtra(RingtoneManager.EXTRA_RINGTONE_TITLE, "选择签到闹钟铃声")
+                                        putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_DEFAULT, true)
+                                        putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_SILENT, false)
+                                        putExtra(RingtoneManager.EXTRA_RINGTONE_DEFAULT_URI, defaultUri)
+                                        putExtra(RingtoneManager.EXTRA_RINGTONE_EXISTING_URI, existingUri)
+                                    }
+                                    runCatching {
+                                        ringtonePickerLauncher.launch(pickerIntent)
+                                    }.onFailure { err ->
+                                        onShowMessage("无法打开系统铃声选择器：${err.message}")
+                                    }
+                                },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                modifier = Modifier.height(32.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.MusicNote,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("选择", fontSize = 12.sp, maxLines = 1)
+                            }
+                        }
+                    }
                 }
 
-                Spacer(modifier = Modifier.height(8.dp))
+                Spacer(modifier = Modifier.height(AppSpacing.TightGap))
                 AppDivider()
-                Spacer(modifier = Modifier.height(8.dp))
+                Spacer(modifier = Modifier.height(AppSpacing.SectionDividerGap))
 
                 // 可折叠一键演练测试面板（线性 7 档 0s..30s 滑动条，默认 15s，锁屏同样准时唤醒）
                 Surface(
@@ -357,7 +476,7 @@ internal fun AlarmSettingsTab(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                            .padding(AppSpacing.SubCardPadding)
                     ) {
                         Row(
                             modifier = Modifier
@@ -539,21 +658,21 @@ internal fun AlarmSettingsTab(
                 )
             }
         ) {
-                Spacer(modifier = Modifier.height(8.dp))
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Spacer(modifier = Modifier.height(AppSpacing.CollapsibleContentTop))
+                Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.SubCardItemGap)) {
                     PermissionCheckRows(
                         state = selfCheck,
                         allowClickWhenGranted = true,
                         actions = permissionActions
                     )
 
-                    AppDivider()
+                    AppDivider(modifier = Modifier.padding(top = 2.dp))
 
                     SettingSwitchRow(
                         title = "从最近任务列表隐藏",
                         subtitle = "",
                         checked = config.hideFromRecents,
-                        verticalPadding = 2.dp,
+                        verticalPadding = AppSpacing.SwitchRowSingleLineVertical,
                         onCheckedChange = { enabled ->
                             app.prefsStore.updateConfig { it.copy(hideFromRecents = enabled) }
                             HyperOsPermissionHelper.applyExcludeFromRecents(context, enabled)
@@ -593,8 +712,8 @@ internal fun AlarmSettingsTab(
                 )
             }
         ) {
-                Spacer(modifier = Modifier.height(10.dp))
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Spacer(modifier = Modifier.height(AppSpacing.CollapsibleContentTop))
+                Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.SubCardItemGap)) {
                     // 3.1 缓存管理（左文右钮垂直居中对齐，消除右上空白与按钮偏下）
                     Surface(
                         shape = AppShapes.SubCard,
@@ -641,9 +760,7 @@ internal fun AlarmSettingsTab(
                                     cacheBusy = true
                                     scope.launch {
                                         val res = try {
-                                            withContext(Dispatchers.IO) {
-                                                AppCacheCleaner.clearAllCaches(context)
-                                            }.also {
+                                            AppCacheCleaner.clearAllCaches(context).also {
                                                 refreshCacheStats()
                                             }
                                         } finally {
@@ -766,8 +883,8 @@ internal fun AlarmSettingsTab(
                                                 .fillMaxWidth()
                                                 .background(MaterialTheme.colorScheme.surface, AppShapes.SubCard)
                                                 .border(1.dp, appSubtleBorderColor(), AppShapes.SubCard)
-                                                .padding(10.dp),
-                                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                                                .padding(AppSpacing.SubCardPadding),
+                                            verticalArrangement = Arrangement.spacedBy(AppSpacing.SubCardItemGap)
                                         ) {
                                             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                                 Text(
@@ -926,7 +1043,7 @@ internal fun AlarmSettingsTab(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                                .padding(AppSpacing.SubCardPadding),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -1060,7 +1177,7 @@ internal fun AlarmSettingsTab(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                                .padding(AppSpacing.SubCardPadding),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -1212,21 +1329,35 @@ internal fun AlarmSettingsTab(
         if (entries.isEmpty()) {
             item(key = "history_empty") {
                 AppCard(
-                    contentPadding = PaddingValues(24.dp),
+                    contentPadding = AppSpacing.EmptyCardPadding,
                     modifier = Modifier
                         .animateItemPlacement(AppMotion.intOffsetSpec(histAnimMode))
                         .modalEntranceEffect()
                 ) {
-                    Text(
-                        text = "暂无签到或闹钟触发记录",
-                        style = MaterialTheme.typography.bodyMedium
-                    )
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(AppSpacing.ItemGap)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.History,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                            modifier = Modifier.size(32.dp)
+                        )
+                        Text(
+                            text = "暂无签到或闹钟触发记录",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center
+                        )
+                    }
                 }
             }
         } else {
             items(entries, key = { it.id }) { item ->
                 AppCard(
-                    contentPadding = PaddingValues(14.dp),
+                    contentPadding = AppSpacing.CompactCardPadding,
                     modifier = Modifier.animateItemPlacement(AppMotion.intOffsetSpec(histAnimMode))
                 ) {
                     Row(

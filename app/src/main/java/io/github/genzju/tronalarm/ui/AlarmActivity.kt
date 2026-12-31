@@ -90,6 +90,7 @@ import io.github.genzju.tronalarm.ui.theme.AlarmCrimson
 import io.github.genzju.tronalarm.ui.theme.AnimatedInlineState
 import io.github.genzju.tronalarm.ui.theme.AppMotion
 import io.github.genzju.tronalarm.ui.theme.AppShapes
+import io.github.genzju.tronalarm.ui.theme.AppSpacing
 import io.github.genzju.tronalarm.ui.theme.ExpandableSection
 import io.github.genzju.tronalarm.ui.theme.LocalAppAnimationMode
 import io.github.genzju.tronalarm.ui.theme.SuccessGreen
@@ -394,7 +395,7 @@ private fun AlarmEmergencyScreen(
                 .fillMaxSize()
                 .systemBarsPadding()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 16.dp),
+                .padding(AppSpacing.PageContentPadding),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             ExpandableSection(expanded = pendingAlarms.size > 1) {
@@ -622,7 +623,7 @@ private fun AlarmEmergencyScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(AppSpacing.CardGap))
 
             ExpandableSection(expanded = feedback != null) {
                 val (ok, msg) = feedback ?: cachedFeedback ?: (false to "")
@@ -641,10 +642,10 @@ private fun AlarmEmergencyScreen(
                             text = msg,
                             color = Color.White,
                             fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.padding(14.dp)
+                            modifier = Modifier.padding(AppSpacing.SubCardPadding)
                         )
                     }
-                    Spacer(modifier = Modifier.height(12.dp))
+                    Spacer(modifier = Modifier.height(AppSpacing.CardGap))
                 }
             }
 

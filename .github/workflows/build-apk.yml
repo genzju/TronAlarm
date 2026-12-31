@@ -62,14 +62,6 @@ jobs:
       - name: Build Release & Debug APKs
         run: ./gradlew assembleRelease assembleDebug --stacktrace
 
-      - name: Generate SHA-256 Checksum
-        id: checksum
-        run: |
-          cd app/build/outputs/apk/release
-          APK_SHA256=$(sha256sum app-release.apk | awk '{print $1}')
-          echo "sha256=${APK_SHA256}" >> "$GITHUB_OUTPUT"
-          echo "Release APK SHA-256: ${APK_SHA256}"
-
       - name: Upload Release APK Artifact
         uses: actions/upload-artifact@v7
         with:
@@ -87,7 +79,4 @@ jobs:
         uses: softprops/action-gh-release@v3
         with:
           generate_release_notes: true
-          body: |
-            ### 安装包校验
-            - Release APK SHA-256：`${{ steps.checksum.outputs.sha256 }}`
           files: app/build/outputs/apk/release/app-release.apk

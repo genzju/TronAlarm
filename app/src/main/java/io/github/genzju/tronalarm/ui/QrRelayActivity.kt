@@ -153,6 +153,7 @@ import io.github.genzju.tronalarm.ui.theme.modalEntranceEffect
 import io.github.genzju.tronalarm.ui.theme.pressBounceClickable
 import io.github.genzju.tronalarm.ui.theme.resolveDarkTheme
 import io.github.genzju.tronalarm.ui.theme.unifiedBarGrayColor
+import io.github.genzju.tronalarm.util.AppCacheCleaner
 import io.github.genzju.tronalarm.util.HyperOsPermissionHelper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -325,6 +326,7 @@ private fun QrRelayScreen(
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var currentUrl by remember { mutableStateOf(startUrl) }
     var loadProgress by remember { mutableIntStateOf(10) }
+    var desktopMode by remember { mutableStateOf(false) }
 
     // 仅限当前实时中继会话内经用户确认放行的中继域名，绝不影响学在浙大核心接口 TLS 严格校验
     var approvedSslHosts by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -724,11 +726,14 @@ private fun QrRelayScreen(
                     Column {
                         Text(
                             text = "实时中继",
-                            fontSize = 17.sp,
-                            fontWeight = FontWeight.Bold
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = currentUrl.removePrefix("https://").removePrefix("http://").take(40),
+                            text = (if (desktopMode) "电脑端 · " else "") +
+                                currentUrl.removePrefix("https://").removePrefix("http://").take(40),
                             fontSize = 11.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -737,7 +742,32 @@ private fun QrRelayScreen(
                     }
                 },
                 actions = {
-                    AppIconButton(onClick = { pasteClipboardAndEnterRoom() }) {
+                    DesktopModeToggleIconButton(
+                        desktopMode = desktopMode,
+                        onToggle = {
+                            val next = !desktopMode
+                            desktopMode = next
+                            cancelAllPendingSslHandlers()
+                            mainFrameError = null
+                            frameBuffer.lastStaticNoQrSignature = 0L
+                            webViewRef?.let { wv ->
+                                BrowserUserAgentHelper.reloadWithMode(
+                                    webView = wv,
+                                    desktopMode = next,
+                                    mobileWideViewPort = true,
+                                    fallbackUrl = currentUrl.ifBlank { trustedRelayUrl }
+                                )
+                            }
+                            showInstantSnackbar(
+                                if (next) "已切换至电脑端界面" else "已切回手机端界面"
+                            )
+                        },
+                        modifier = Modifier.size(40.dp)
+                    )
+                    AppIconButton(
+                        onClick = { pasteClipboardAndEnterRoom() },
+                        modifier = Modifier.size(40.dp)
+                    ) {
                         Icon(
                             imageVector = Icons.Default.ContentPaste,
                             contentDescription = "读取剪切板观看链接",
@@ -750,7 +780,8 @@ private fun QrRelayScreen(
                             mainFrameError = null
                             frameBuffer.lastStaticNoQrSignature = 0L
                             webViewRef?.reload()
-                        }
+                        },
+                        modifier = Modifier.size(40.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Default.Refresh,
@@ -758,7 +789,10 @@ private fun QrRelayScreen(
                             tint = MaterialTheme.colorScheme.onSurface
                         )
                     }
-                    AppIconButton(onClick = { showRelaySettingsDialog = true }) {
+                    AppIconButton(
+                        onClick = { showRelaySettingsDialog = true },
+                        modifier = Modifier.size(40.dp)
+                    ) {
                         Icon(
                             imageVector = Icons.Default.Settings,
                             contentDescription = "自定义中继地址",
@@ -773,7 +807,8 @@ private fun QrRelayScreen(
                             }.onFailure { err ->
                                 showInstantSnackbar("无法打开外部浏览器：${err.message}")
                             }
-                        }
+                        },
+                        modifier = Modifier.size(40.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Default.OpenInBrowser,
@@ -810,6 +845,7 @@ private fun QrRelayScreen(
                 AndroidView(
                     modifier = Modifier.fillMaxSize(),
                     factory = { ctx ->
+                        AppCacheCleaner.markChromiumInitialized()
                         WebView(ctx).apply {
                             setBackgroundColor(pageBgArgb)
                             layoutParams = ViewGroup.LayoutParams(
@@ -819,6 +855,7 @@ private fun QrRelayScreen(
                             isFocusable = true
                             isFocusableInTouchMode = true
 
+                            AppCacheCleaner.markChromiumInitialized()
                             val cm = CookieManager.getInstance()
                             cm.setAcceptCookie(true)
                             cm.setAcceptThirdPartyCookies(this, false)
@@ -830,15 +867,16 @@ private fun QrRelayScreen(
                                 cacheMode = WebSettings.LOAD_DEFAULT
                                 setGeolocationEnabled(false)
                                 mediaPlaybackRequiresUserGesture = false
-                                useWideViewPort = true
-                                loadWithOverviewMode = true
                                 setSupportZoom(true)
                                 builtInZoomControls = true
                                 displayZoomControls = false
                                 mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-                                userAgentString =
-                                    "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
                             }
+                            BrowserUserAgentHelper.applyMode(
+                                webView = this,
+                                desktopMode = desktopMode,
+                                mobileWideViewPort = true
+                            )
 
                             addJavascriptInterface(
                                 ZjuRelayJsBridge {
@@ -923,6 +961,9 @@ private fun QrRelayScreen(
                                         currentUrl = u
                                     }
                                     mainFrameError = null
+                                    if (desktopMode) {
+                                        view?.evaluateJavascript(BrowserUserAgentHelper.DESKTOP_MODE_PATCH_JS, null)
+                                    }
                                     view?.evaluateJavascript(RELAY_ENHANCE_JS, null)
                                 }
 
@@ -931,6 +972,9 @@ private fun QrRelayScreen(
                                     val u = url.orEmpty()
                                     if (u.isNotBlank() && u != "about:blank") {
                                         currentUrl = u
+                                    }
+                                    if (desktopMode) {
+                                        view?.evaluateJavascript(BrowserUserAgentHelper.DESKTOP_MODE_PATCH_JS, null)
                                     }
                                     view?.evaluateJavascript(RELAY_ENHANCE_JS, null)
                                 }

@@ -45,6 +45,7 @@ import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.HourglassTop
@@ -105,11 +106,13 @@ import io.github.genzju.tronalarm.data.model.AppConfig
 import io.github.genzju.tronalarm.data.model.AutoSignWaitEvaluation
 import io.github.genzju.tronalarm.data.model.AutoSignWaitMode
 import io.github.genzju.tronalarm.data.model.CourseScheduleSlot
+import io.github.genzju.tronalarm.data.model.CustomPollingWindow
 import io.github.genzju.tronalarm.data.model.ExamTask
 import io.github.genzju.tronalarm.data.model.PollingScheduleMode
 import io.github.genzju.tronalarm.data.model.RollcallTask
 import io.github.genzju.tronalarm.data.model.RollcallType
 import io.github.genzju.tronalarm.data.model.ScheduleWindowStateKind
+import io.github.genzju.tronalarm.data.model.ZjuAcademicCalendarConfig
 import io.github.genzju.tronalarm.data.model.ZjuBellSchedule
 import io.github.genzju.tronalarm.ui.components.AppButton
 import io.github.genzju.tronalarm.ui.components.AppIconButton
@@ -121,6 +124,7 @@ import io.github.genzju.tronalarm.ui.theme.AlarmCrimson
 import io.github.genzju.tronalarm.ui.theme.AnimatedExpandChevron
 import io.github.genzju.tronalarm.ui.theme.AppMotion
 import io.github.genzju.tronalarm.ui.theme.AppShapes
+import io.github.genzju.tronalarm.ui.theme.AppSpacing
 import io.github.genzju.tronalarm.ui.theme.ExpandableSection
 import io.github.genzju.tronalarm.ui.theme.LocalAppAnimationMode
 import io.github.genzju.tronalarm.ui.theme.appStatusColors
@@ -135,6 +139,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.time.LocalDate
 import java.time.LocalDateTime
+import java.util.UUID
 
 @Composable
 internal fun DashboardTab(
@@ -147,8 +152,9 @@ internal fun DashboardTab(
     exams: List<ExamTask>,
     waitingStates: Map<Long, AutoSignWaitEvaluation>,
     courseSchedules: List<CourseScheduleSlot>,
-    scheduleSyncMeta: String,
     excludedPollingCourses: Set<String>,
+    customPollingWindows: List<CustomPollingWindow>,
+    academicCalendar: ZjuAcademicCalendarConfig?,
     shouldPlayInitialSelfCheckPop: Boolean,
     onInitialSelfCheckPopConsumed: () -> Unit,
     onToggleService: (Boolean) -> Unit,
@@ -167,7 +173,10 @@ internal fun DashboardTab(
     val status = appStatusColors()
 
     var selfCheck by remember { mutableStateOf(HyperOsPermissionHelper.inspect(context)) }
+    var pollingSettingsExpanded by remember { mutableStateOf(false) }
     var signSettingsExpanded by remember { mutableStateOf(false) }
+    var editingCustomWindow by remember { mutableStateOf<CustomPollingWindow?>(null) }
+    var showCustomWindowDialog by remember { mutableStateOf(false) }
 
     DisposableEffect(lifecycleOwner, context) {
         val observer = LifecycleEventObserver { _, event ->
@@ -250,12 +259,39 @@ internal fun DashboardTab(
         }
     }
 
+    val todayDate = remember(clockTick) { LocalDate.now() }
+    val todayCalendarAdj = remember(academicCalendar, todayDate) {
+        academicCalendar?.resolveDate(todayDate)
+    }
+    val todayCalendarNotice = todayCalendarAdj?.guardNoticeText
+
+    if (showCustomWindowDialog) {
+        CustomPollingWindowDialog(
+            initial = editingCustomWindow,
+            today = todayDate,
+            onConfirm = { saved ->
+                val ok = app.prefsStore.upsertCustomPollingWindow(saved)
+                showCustomWindowDialog = false
+                editingCustomWindow = null
+                if (ok) {
+                    onShowMessage("已保存自定义轮询时段：${saved.displayTitle}")
+                } else {
+                    onShowMessage("自定义轮询时段已达上限或参数无效")
+                }
+            },
+            onDismiss = {
+                showCustomWindowDialog = false
+                editingCustomWindow = null
+            }
+        )
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+            .padding(AppSpacing.PageContentPadding),
+        verticalArrangement = Arrangement.spacedBy(AppSpacing.CardGap)
     ) {
         // 静默检测到 GitHub 新版本时的轻量可关闭提示卡（不弹窗打断）
         var cachedUpdateBanner by remember { mutableStateOf(availableUpdate) }
@@ -275,9 +311,9 @@ internal fun DashboardTab(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(start = 12.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+                            .padding(start = 14.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(AppSpacing.ItemGap)
                     ) {
                         Icon(
                             imageVector = Icons.Default.Download,
@@ -358,6 +394,39 @@ internal fun DashboardTab(
                                 )
                             }
                         }
+                        var cachedCalNotice by remember { mutableStateOf(todayCalendarNotice.orEmpty()) }
+                        if (!todayCalendarNotice.isNullOrBlank()) {
+                            cachedCalNotice = todayCalendarNotice
+                        }
+                        ExpandableSection(expanded = !todayCalendarNotice.isNullOrBlank()) {
+                            val calText = todayCalendarNotice ?: cachedCalNotice
+                            val calTint = if (todayCalendarAdj?.isOffDay == true) {
+                                status.warning.fg
+                            } else {
+                                MaterialTheme.colorScheme.primary
+                            }
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Row(
+                                verticalAlignment = Alignment.Top,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.CalendarMonth,
+                                    contentDescription = null,
+                                    tint = calTint,
+                                    modifier = Modifier
+                                        .padding(top = 1.5.dp)
+                                        .size(14.dp)
+                                )
+                                Text(
+                                    text = calText,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = calTint,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
                         val activeSchedNote = runtime.scheduleWindowStatus
                             ?.takeIf { runtime.isServiceRunning && it.isNotBlank() }
                         var cachedSchedNote by remember { mutableStateOf(activeSchedNote.orEmpty()) }
@@ -422,9 +491,7 @@ internal fun DashboardTab(
                     )
                 }
 
-                Spacer(modifier = Modifier.height(10.dp))
-                AppDivider()
-                Spacer(modifier = Modifier.height(10.dp))
+                AppSectionDivider()
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -631,27 +698,27 @@ internal fun DashboardTab(
                 }
         }
 
-        // 4. 签到设置（默认折叠、不记忆折叠状态；折叠后不显示小字）
+        // 4. 轮询设置（默认折叠、不记忆折叠状态；折叠后不显示小字）
         CollapsibleAppCard(
-            title = "签到设置",
-            expanded = signSettingsExpanded,
-            onToggle = { signSettingsExpanded = !signSettingsExpanded },
+            title = "轮询设置",
+            expanded = pollingSettingsExpanded,
+            onToggle = { pollingSettingsExpanded = !pollingSettingsExpanded },
             collapsedSummary = null
         ) {
-                    Spacer(modifier = Modifier.height(10.dp))
+                    Spacer(modifier = Modifier.height(AppSpacing.CollapsibleContentTop))
 
                     Text(
                         text = "自动轮询工作时段",
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.SemiBold
                     )
-                    Spacer(modifier = Modifier.height(8.dp))
+                    Spacer(modifier = Modifier.height(AppSpacing.ItemGap))
 
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(IntrinsicSize.Min),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        horizontalArrangement = Arrangement.spacedBy(AppSpacing.ItemGap)
                     ) {
                         PollingModeOptionCard(
                             title = PollingScheduleMode.ALL_TIME.shortTitle,
@@ -686,7 +753,7 @@ internal fun DashboardTab(
                         )
                     }
 
-                    // 补充6：仅选择「上课期间轮询」后才显示读取课程上课时间与时段勾选列表
+                    // 仅选择「上课期间轮询」后才显示读取课程上课时间、时段勾选列表与自定义课表外轮询时段
                     ExpandableSection(expanded = config.pollingScheduleMode == PollingScheduleMode.CLASS_TIME_WINDOW) {
                         Spacer(modifier = Modifier.height(10.dp))
                         Row(
@@ -762,34 +829,15 @@ internal fun DashboardTab(
                             }
                         }
 
-                        if (scheduleSyncMeta.isNotBlank()) {
-                            Spacer(modifier = Modifier.height(6.dp))
-                            val formattedMeta = scheduleSyncMeta
-                                .trimStart { ch ->
-                                    ch == ' ' || Character.isSurrogate(ch) ||
-                                        Character.getType(ch) == Character.OTHER_SYMBOL.toInt()
-                                }
-                                .replace(" / ", " · ")
-                                .replace("/", "·")
-                                .let { raw ->
-                                    if (!raw.contains("\n（") && raw.contains("（")) {
-                                        raw.replaceFirst("（", "\n（")
-                                    } else {
-                                        raw
-                                    }
-                                }
-                            Text(
-                                text = formattedMeta,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                        }
-
                         ExpandableSection(expanded = showScheduleList && groupedSchedules.isNotEmpty()) {
                             Spacer(modifier = Modifier.height(8.dp))
-                            val todayDow = remember { LocalDate.now().dayOfWeek.value }
+                            val effectiveTodayDow = remember(todayCalendarAdj, todayDate) {
+                                if (todayCalendarAdj?.isOffDay == true) {
+                                    -1
+                                } else {
+                                    (todayCalendarAdj?.effectiveSourceDate ?: todayDate).dayOfWeek.value
+                                }
+                            }
                             val selectedSlotCount = remember(groupedSchedules, draftSelectedCourses) {
                                 groupedSchedules
                                     .filterKeys { it in draftSelectedCourses }
@@ -802,8 +850,8 @@ internal fun DashboardTab(
                                     .fillMaxWidth()
                                     .background(appSubCardColor(), AppShapes.SubCard)
                                     .border(1.dp, appSubtleBorderColor(), AppShapes.SubCard)
-                                    .padding(10.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    .padding(AppSpacing.SubCardPadding),
+                                verticalArrangement = Arrangement.spacedBy(AppSpacing.SubCardItemGap)
                             ) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -846,17 +894,23 @@ internal fun DashboardTab(
 
                                 AppDivider()
 
-                                Text(
-                                    text = "勾选更改需保存后生效",
-                                    fontSize = 11.sp,
-                                    textAlign = TextAlign.Center,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.fillMaxWidth()
-                                )
+                                ExpandableSection(expanded = hasUnsavedCourseSelection) {
+                                    Text(
+                                        text = "勾选更改需保存后生效",
+                                        fontSize = 11.sp,
+                                        textAlign = TextAlign.Center,
+                                        color = status.warning.fg,
+                                        fontWeight = FontWeight.Medium,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 2.dp)
+                                    )
+                                }
 
+                                Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.CompactGap)) {
                                 groupedSchedules.forEach { (courseName, slots) ->
                                     val isChecked = courseName in draftSelectedCourses
-                                    val hasToday = slots.any { it.dayOfWeek == todayDow }
+                                    val hasToday = effectiveTodayDow > 0 && slots.any { it.dayOfWeek == effectiveTodayDow }
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -870,7 +924,7 @@ internal fun DashboardTab(
                                                     }
                                                 }
                                             )
-                                            .padding(vertical = 2.dp, horizontal = 2.dp),
+                                            .padding(vertical = 3.dp, horizontal = 2.dp),
                                         verticalAlignment = Alignment.Top
                                     ) {
                                         Checkbox(
@@ -884,10 +938,10 @@ internal fun DashboardTab(
                                             },
                                             modifier = Modifier.size(28.dp)
                                         )
-                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Spacer(modifier = Modifier.width(8.dp))
                                         Column(
                                             modifier = Modifier.weight(1f),
-                                            verticalArrangement = Arrangement.spacedBy(1.dp)
+                                            verticalArrangement = Arrangement.spacedBy(2.dp)
                                         ) {
                                             Row(
                                                 verticalAlignment = Alignment.CenterVertically,
@@ -904,7 +958,7 @@ internal fun DashboardTab(
                                                 Text(
                                                     text = courseName,
                                                     fontSize = 12.sp,
-                                                    lineHeight = 15.sp,
+                                                    lineHeight = 16.sp,
                                                     fontWeight = if (isChecked) FontWeight.SemiBold else FontWeight.Normal,
                                                     color = if (isChecked) {
                                                         MaterialTheme.colorScheme.onSurface
@@ -914,12 +968,12 @@ internal fun DashboardTab(
                                                 )
                                             }
                                             slots.forEach { slot ->
-                                                val isToday = slot.dayOfWeek == todayDow
+                                                val isToday = effectiveTodayDow > 0 && slot.dayOfWeek == effectiveTodayDow
                                                 val semBadge = if (slot.semesterHalf.isNotBlank()) "[${slot.semesterHalf}] " else ""
                                                 Text(
                                                     text = "$semBadge${slot.weekdayText} ${slot.periodRangeText} ${slot.classTimeRangeText}",
                                                     fontSize = 11.sp,
-                                                    lineHeight = 14.sp,
+                                                    lineHeight = 15.sp,
                                                     color = if (isChecked && isToday) {
                                                         MaterialTheme.colorScheme.primary
                                                     } else {
@@ -932,8 +986,8 @@ internal fun DashboardTab(
                                         }
                                     }
                                 }
+                                }
 
-                                Spacer(modifier = Modifier.height(4.dp))
                                 AppButton(
                                     onClick = {
                                         val excluded = groupedSchedules.keys - draftSelectedCourses
@@ -957,11 +1011,142 @@ internal fun DashboardTab(
                                 }
                             }
                         }
+
+                        // 自定义课表外轮询时段（支持周期每周多选、一次性日期及是否参与校历调休）
+                        Spacer(modifier = Modifier.height(AppSpacing.CollapsibleContentTop))
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(appSubCardColor(), AppShapes.SubCard)
+                                .border(1.dp, appSubtleBorderColor(), AppShapes.SubCard)
+                                .padding(AppSpacing.SubCardPadding),
+                            verticalArrangement = Arrangement.spacedBy(AppSpacing.SubCardItemGap)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = if (customPollingWindows.isEmpty()) {
+                                        "自定义课表外轮询时段"
+                                    } else {
+                                        "自定义课表外轮询时段 (${customPollingWindows.count { it.enabled }}/${customPollingWindows.size})"
+                                    },
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                AppTonalButton(
+                                    onClick = {
+                                        editingCustomWindow = null
+                                        showCustomWindowDialog = true
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                                    modifier = Modifier.height(28.dp)
+                                ) {
+                                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(14.dp))
+                                    Spacer(modifier = Modifier.width(3.dp))
+                                    Text("添加", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+
+                            if (customPollingWindows.isEmpty()) {
+                                Text(
+                                    text = "可补充补课、实验课或一次性讲座等课表外轮询时间",
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            } else {
+                                val nowLdt = remember(clockTick) { LocalDateTime.now() }
+                                customPollingWindows.forEachIndexed { idx, cw ->
+                                    if (idx > 0) AppDivider()
+                                    val expired = cw.isExpiredAt(nowLdt, academicCalendar)
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .pressBounceClickable(
+                                                scaleDown = AppMotion.PRESS_SCALE_CARD,
+                                                onClick = {
+                                                    editingCustomWindow = cw
+                                                    showCustomWindowDialog = true
+                                                }
+                                            )
+                                            .padding(vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .padding(end = 6.dp),
+                                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                Text(
+                                                    text = cw.displayTitle,
+                                                    fontSize = 12.5.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    color = if (cw.enabled && !expired) {
+                                                        MaterialTheme.colorScheme.onSurface
+                                                    } else {
+                                                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)
+                                                    }
+                                                )
+                                                if (expired) {
+                                                    Text(
+                                                        text = "已过期",
+                                                        fontSize = 10.sp,
+                                                        fontWeight = FontWeight.Medium,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        modifier = Modifier
+                                                            .background(
+                                                                MaterialTheme.colorScheme.surfaceVariant,
+                                                                RoundedCornerShape(4.dp)
+                                                            )
+                                                            .padding(horizontal = 4.dp, vertical = 1.dp)
+                                                    )
+                                                }
+                                            }
+                                            Text(
+                                                text = cw.scheduleSummaryText(),
+                                                fontSize = 11.sp,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(
+                                                    alpha = if (cw.enabled && !expired) 1f else 0.6f
+                                                )
+                                            )
+                                        }
+                                        Switch(
+                                            checked = cw.enabled,
+                                            onCheckedChange = { checked ->
+                                                app.prefsStore.toggleCustomPollingWindow(cw.id, checked)
+                                            }
+                                        )
+                                        AppIconButton(
+                                            onClick = {
+                                                app.prefsStore.removeCustomPollingWindow(cw.id)
+                                                onShowMessage("已删除自定义时段：${cw.displayTitle}")
+                                            },
+                                            modifier = Modifier.size(30.dp)
+                                        ) {
+                                            Icon(
+                                                Icons.Default.Delete,
+                                                contentDescription = "删除自定义时段",
+                                                tint = status.danger.fg.copy(alpha = 0.85f),
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
 
-                    Spacer(modifier = Modifier.height(10.dp))
-                    AppDivider()
-                    Spacer(modifier = Modifier.height(10.dp))
+                    AppSectionDivider()
 
                     // 分档轮询间隔滑块：默认 20s，5~10(1s) / 10~20(2s) / 20~45(5s) / 45~120(15s)（拖动实时预览，松手落盘）
                     val persistedPollTickIndex = AppConfig.pollIntervalToTickIndex(config.pollIntervalSeconds)
@@ -1036,9 +1221,15 @@ internal fun DashboardTab(
                         },
                         modifier = Modifier.fillMaxWidth()
                     )
+        }
 
-                    Spacer(modifier = Modifier.height(10.dp))
-                    AppDivider()
+        // 5. 签到设置（默认折叠、不记忆折叠状态；折叠后不显示小字）
+        CollapsibleAppCard(
+            title = "签到设置",
+            expanded = signSettingsExpanded,
+            onToggle = { signSettingsExpanded = !signSettingsExpanded },
+            collapsedSummary = null
+        ) {
                     Spacer(modifier = Modifier.height(10.dp))
 
                     // 点名功能选择按钮模式（点击修改 -> 点击切换按钮状态 -> 点击确认）
@@ -1181,9 +1372,9 @@ internal fun DashboardTab(
                         )
                     }
 
-                    Spacer(modifier = Modifier.height(8.dp))
+                    Spacer(modifier = Modifier.height(AppSpacing.SectionDividerGap))
                     AppDivider()
-                    Spacer(modifier = Modifier.height(4.dp))
+                    Spacer(modifier = Modifier.height(AppSpacing.TightGap))
 
                     // 仅在「雷达点名自动签到」开启后展示；隐藏时保留原开关记忆状态
                     ExpandableSection(expanded = config.autoSignRadar) {
@@ -1192,7 +1383,6 @@ internal fun DashboardTab(
                             subtitle = "超出范围时，依次尝试所选校区其他定位点，全部失败或失败8次后闹钟提醒且不再尝试",
                             checked = config.tryFallbackPresetsOnRadarFail,
                             singleLineTitle = true,
-                            verticalPadding = 6.dp,
                             onCheckedChange = { v ->
                                 app.prefsStore.updateConfig { it.copy(tryFallbackPresetsOnRadarFail = v) }
                             }
@@ -1202,7 +1392,6 @@ internal fun DashboardTab(
                         title = "等待其他同学签到",
                         subtitle = "读取班级已签进度，达设定值时自动签到",
                         checked = config.waitBeforeAutoSignEnabled,
-                        verticalPadding = 6.dp,
                         onCheckedChange = { v ->
                             app.prefsStore.updateConfig { it.copy(waitBeforeAutoSignEnabled = v) }
                         }
@@ -1224,10 +1413,11 @@ internal fun DashboardTab(
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .padding(vertical = AppSpacing.TightGap)
                                 .background(appSubCardColor(), AppShapes.SubCard)
                                 .border(1.dp, appSubtleBorderColor(), AppShapes.SubCard)
-                                .padding(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                                .padding(AppSpacing.SubCardPadding),
+                            verticalArrangement = Arrangement.spacedBy(AppSpacing.SubCardItemGap)
                         ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -1373,11 +1563,11 @@ internal fun DashboardTab(
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(top = 4.dp, bottom = 4.dp)
+                                .padding(vertical = AppSpacing.TightGap)
                                 .background(appSubCardColor(), AppShapes.SubCard)
                                 .border(1.dp, appSubtleBorderColor(), AppShapes.SubCard)
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                .padding(AppSpacing.SubCardPadding),
+                            verticalArrangement = Arrangement.spacedBy(AppSpacing.CompactGap)
                         ) {
                             Text(
                                 text = "预热保留时间：${AppConfig.formatZhiyunPreloadMinutes(shownPreloadMin)} 分钟（超时未打开自动释放）",
@@ -1409,7 +1599,7 @@ internal fun DashboardTab(
                             AppDivider()
                             SettingSwitchRow(
                                 title = "仅 Wi-Fi 环境下自动预热",
-                                subtitle = "默认关闭；开启后移动网络下跳过预热以节省流量",
+                                subtitle = "",
                                 checked = config.zhiyunPreloadWifiOnly,
                                 verticalPadding = 2.dp,
                                 onCheckedChange = { wifiOnly ->
@@ -1428,7 +1618,7 @@ internal fun DashboardTab(
         }
         ExpandableSection(expanded = exams.isNotEmpty()) {
             val shownExams = if (exams.isNotEmpty()) exams else displayedExamsSnapshot
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.CardGap)) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -1466,12 +1656,13 @@ internal fun DashboardTab(
             }
         }
 
-        // 5. 课堂实时列表（上课期间全程支持一键跳转智云课堂；与签到任务无缝整合）
-        val ongoingClassSlots = remember(courseSchedules, clockTick) {
+        // 6. 课堂实时列表（上课期间全程支持一键跳转智云课堂；与签到任务无缝整合，遵循校历调休）
+        val ongoingClassSlots = remember(courseSchedules, academicCalendar, clockTick) {
             ZjuBellSchedule.findOngoingClassSlots(
                 slots = courseSchedules,
                 now = LocalDateTime.now(),
-                bufferMinutes = ZjuBellSchedule.DEFAULT_BUFFER_MINUTES
+                bufferMinutes = ZjuBellSchedule.DEFAULT_BUFFER_MINUTES,
+                calendar = academicCalendar
             )
         }
         // 前台首页可见进行中课程时，零流量预缓存智云课堂直播间 URL 与 _token（不启 WebView，点击秒开）
@@ -1524,7 +1715,7 @@ internal fun DashboardTab(
             label = "realtimeListEmptyTransition"
         ) { emptyState ->
             if (emptyState) {
-                AppCard(contentPadding = PaddingValues(24.dp)) {
+                AppCard(contentPadding = AppSpacing.EmptyCardPadding) {
                     AnimatedContent(
                         targetState = isLoggedIn,
                         transitionSpec = { AppMotion.inlineStateTransform(listAnimMode) },
@@ -1538,9 +1729,9 @@ internal fun DashboardTab(
                                 imageVector = if (loggedInNow) Icons.Default.CheckCircle else Icons.AutoMirrored.Filled.Help,
                                 contentDescription = null,
                                 tint = if (loggedInNow) status.success.dot else status.warning.dot,
-                                modifier = Modifier.size(36.dp)
+                                modifier = Modifier.size(34.dp)
                             )
-                            Spacer(modifier = Modifier.height(8.dp))
+                            Spacer(modifier = Modifier.height(AppSpacing.ItemGap))
                             Text(
                                 text = if (loggedInNow) {
                                     "当前暂无正在进行的课堂或签到"
@@ -1557,7 +1748,7 @@ internal fun DashboardTab(
             } else {
                 Column(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                    verticalArrangement = Arrangement.spacedBy(AppSpacing.CardGap)
                 ) {
                     tasks.forEach { task ->
                         key(task.rollcallId) {
@@ -2098,7 +2289,10 @@ internal fun SelfCheckStatusChip(
 
 @Composable
 private fun MetricItem(label: String, value: String, animateChange: Boolean = false) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
         if (animateChange) {
             AnimatedInlineButtonState(stateKey = value) { shownVal ->
                 Text(
@@ -2549,6 +2743,304 @@ internal fun NumberManualInputDialog(
                 ) {
                     Icon(Icons.AutoMirrored.Filled.Backspace, contentDescription = "退格", modifier = Modifier.size(18.dp))
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CustomPollingWindowDialog(
+    initial: CustomPollingWindow?,
+    today: LocalDate,
+    onConfirm: (CustomPollingWindow) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var labelInput by remember(initial?.id) { mutableStateOf(initial?.label.orEmpty()) }
+    var isOneTime by remember(initial?.id) { mutableStateOf(initial?.isOneTime ?: false) }
+    var selectedDays by remember(initial?.id) {
+        mutableStateOf(
+            if (initial != null && !initial.isOneTime && initial.daysOfWeek.isNotEmpty()) {
+                initial.daysOfWeek.toSet()
+            } else {
+                setOf(today.dayOfWeek.value)
+            }
+        )
+    }
+    var oneTimeDateText by remember(initial?.id) {
+        mutableStateOf(initial?.oneTimeDateIso?.ifBlank { today.toString() } ?: today.toString())
+    }
+    var startHourText by remember(initial?.id) {
+        mutableStateOf("%02d".format((initial?.startMinuteOfDay ?: 18 * 60 + 50) / 60))
+    }
+    var startMinText by remember(initial?.id) {
+        mutableStateOf("%02d".format((initial?.startMinuteOfDay ?: 18 * 60 + 50) % 60))
+    }
+    var endHourText by remember(initial?.id) {
+        mutableStateOf("%02d".format((initial?.endMinuteOfDay ?: 21 * 60 + 15) / 60))
+    }
+    var endMinText by remember(initial?.id) {
+        mutableStateOf("%02d".format((initial?.endMinuteOfDay ?: 21 * 60 + 15) % 60))
+    }
+    var followCalendar by remember(initial?.id) {
+        mutableStateOf(initial?.followCalendarAdjustment ?: !isOneTime)
+    }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+
+    fun applyQuickRange(startMin: Int, endMin: Int) {
+        startHourText = "%02d".format(startMin / 60)
+        startMinText = "%02d".format(startMin % 60)
+        endHourText = "%02d".format(endMin / 60)
+        endMinText = "%02d".format(endMin % 60)
+        errorMsg = null
+    }
+
+    val status = appStatusColors()
+    AppModalDialog(
+        title = if (initial == null) "新增自定义轮询时段" else "编辑自定义轮询时段",
+        onDismiss = onDismiss,
+        actions = {
+            AppTextButton(onClick = onDismiss) {
+                Text("取消")
+            }
+            AppButton(
+                onClick = {
+                    val sh = startHourText.toIntOrNull()
+                    val sm = startMinText.toIntOrNull()
+                    val eh = endHourText.toIntOrNull()
+                    val em = endMinText.toIntOrNull()
+                    if (sh == null || sm == null || eh == null || em == null ||
+                        sh !in 0..23 || sm !in 0..59 || eh !in 0..23 || em !in 0..59
+                    ) {
+                        errorMsg = "请填写合法的 24 小时制起止时间（00:00 - 23:59）"
+                        return@AppButton
+                    }
+                    val startTotal = sh * 60 + sm
+                    val endTotal = eh * 60 + em
+                    if (endTotal <= startTotal) {
+                        errorMsg = "结束时间需晚于开始时间"
+                        return@AppButton
+                    }
+                    val parsedDate = if (isOneTime) {
+                        runCatching { LocalDate.parse(oneTimeDateText.trim()) }.getOrNull()
+                    } else {
+                        null
+                    }
+                    if (isOneTime && parsedDate == null) {
+                        errorMsg = "日期格式需为 YYYY-MM-DD（如 ${today}）"
+                        return@AppButton
+                    }
+                    if (!isOneTime && selectedDays.isEmpty()) {
+                        errorMsg = "请至少选择一周内的某一天"
+                        return@AppButton
+                    }
+                    val result = CustomPollingWindow(
+                        id = initial?.id ?: "cw_${UUID.randomUUID().toString().take(8)}",
+                        label = labelInput.trim(),
+                        daysOfWeek = if (isOneTime) emptyList() else selectedDays.sorted(),
+                        startMinuteOfDay = startTotal,
+                        endMinuteOfDay = endTotal,
+                        followCalendarAdjustment = followCalendar,
+                        isOneTime = isOneTime,
+                        oneTimeDateIso = parsedDate?.toString().orEmpty(),
+                        enabled = initial?.enabled ?: true
+                    ).sanitized()
+                    if (result == null) {
+                        errorMsg = "时段配置无效，请检查输入"
+                        return@AppButton
+                    }
+                    onConfirm(result)
+                }
+            ) {
+                Text("保存", fontWeight = FontWeight.Bold)
+            }
+        }
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            OutlinedTextField(
+                value = labelInput,
+                onValueChange = { labelInput = it.take(24) },
+                label = { Text("名称备注（可选）") },
+                placeholder = { Text("如：补课 / 实验课 / 晚间讲座") },
+                singleLine = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .trackImeFocusGain()
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                AppSelectChip(
+                    label = "每周重复",
+                    selected = !isOneTime,
+                    onClick = {
+                        isOneTime = false
+                        errorMsg = null
+                    },
+                    modifier = Modifier.weight(1f)
+                )
+                AppSelectChip(
+                    label = "一次性时段",
+                    selected = isOneTime,
+                    onClick = {
+                        isOneTime = true
+                        followCalendar = false
+                        errorMsg = null
+                    },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            if (!isOneTime) {
+                Text(
+                    text = "选择每周轮询日（可多选）",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    val shortNames = listOf("一", "二", "三", "四", "五", "六", "日")
+                    (1..7).forEach { dow ->
+                        val picked = dow in selectedDays
+                        AppSelectChip(
+                            label = shortNames[dow - 1],
+                            selected = picked,
+                            fontSize = 12.sp,
+                            verticalPadding = 6.dp,
+                            onClick = {
+                                selectedDays = if (picked) selectedDays - dow else selectedDays + dow
+                                errorMsg = null
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    listOf(0L to "今天", 1L to "明天", 2L to "后天").forEach { (delta, lbl) ->
+                        val dStr = today.plusDays(delta).toString()
+                        AppSelectChip(
+                            label = lbl,
+                            selected = oneTimeDateText.trim() == dStr,
+                            fontSize = 11.5.sp,
+                            verticalPadding = 6.dp,
+                            onClick = {
+                                oneTimeDateText = dStr
+                                errorMsg = null
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+                OutlinedTextField(
+                    value = oneTimeDateText,
+                    onValueChange = {
+                        oneTimeDateText = it.take(10)
+                        errorMsg = null
+                    },
+                    label = { Text("指定日期 (YYYY-MM-DD)") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .trackImeFocusGain()
+                )
+            }
+
+            Text(
+                text = "轮询起止时间（24 小时制）",
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                listOf(
+                    "早八" to (8 * 60 to 9 * 60 + 35),
+                    "上午" to (10 * 60 to 12 * 60 + 25),
+                    "下午" to (13 * 60 + 25 to 15 * 60 + 50),
+                    "晚课" to (18 * 60 + 50 to 21 * 60 + 15)
+                ).forEach { (title, range) ->
+                    AppSelectChip(
+                        label = title,
+                        selected = false,
+                        fontSize = 11.sp,
+                        verticalPadding = 5.dp,
+                        onClick = { applyQuickRange(range.first, range.second) },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                OutlinedTextField(
+                    value = startHourText,
+                    onValueChange = { startHourText = it.filter(Char::isDigit).take(2); errorMsg = null },
+                    label = { Text("始时", fontSize = 11.sp) },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.weight(1f).trackImeFocusGain()
+                )
+                Text(":", fontWeight = FontWeight.Bold)
+                OutlinedTextField(
+                    value = startMinText,
+                    onValueChange = { startMinText = it.filter(Char::isDigit).take(2); errorMsg = null },
+                    label = { Text("始分", fontSize = 11.sp) },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.weight(1f).trackImeFocusGain()
+                )
+                Text("~", fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 2.dp))
+                OutlinedTextField(
+                    value = endHourText,
+                    onValueChange = { endHourText = it.filter(Char::isDigit).take(2); errorMsg = null },
+                    label = { Text("终时", fontSize = 11.sp) },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.weight(1f).trackImeFocusGain()
+                )
+                Text(":", fontWeight = FontWeight.Bold)
+                OutlinedTextField(
+                    value = endMinText,
+                    onValueChange = { endMinText = it.filter(Char::isDigit).take(2); errorMsg = null },
+                    label = { Text("终分", fontSize = 11.sp) },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.weight(1f).trackImeFocusGain()
+                )
+            }
+
+            SettingSwitchRow(
+                title = "参与校历调休",
+                subtitle = "遇校历放假自动跳过，遇调休对调跟随目标日",
+                checked = followCalendar,
+                verticalPadding = AppSpacing.SwitchRowSingleLineVertical,
+                onCheckedChange = { followCalendar = it }
+            )
+
+            errorMsg?.let { err ->
+                Text(
+                    text = err,
+                    fontSize = 11.5.sp,
+                    color = status.danger.fg,
+                    fontWeight = FontWeight.Medium
+                )
             }
         }
     }

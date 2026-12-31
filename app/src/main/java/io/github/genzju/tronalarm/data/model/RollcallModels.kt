@@ -1,5 +1,6 @@
 package io.github.genzju.tronalarm.data.model
 
+import com.google.gson.JsonParser
 import com.google.gson.annotations.SerializedName
 import java.time.Instant
 import java.time.LocalDate
@@ -7,6 +8,7 @@ import java.time.LocalDateTime
 import java.time.OffsetDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.time.temporal.ChronoUnit
 import kotlin.math.abs
 import kotlin.math.ceil
 
@@ -295,6 +297,7 @@ data class ZjuAcademicTermInfo(
     val termNumber: Int // 1 = 秋冬学期 (秋/冬/秋冬), 2 = 春夏学期 (春/夏/春夏)
 ) {
     val academicYearName: String get() = "$startYear-$endYear"
+    val semesterId: String get() = "$startYear-$endYear-$termNumber"
     val courseCodePrefix: String get() = "($startYear-$endYear-$termNumber)"
     val termDisplayName: String
         get() = if (termNumber == 1) "$academicYearName 秋冬学期" else "$academicYearName 春夏学期"
@@ -398,11 +401,31 @@ data class ZjuAcademicTermInfo(
 
         /**
          * 针对课表时段轮询：判断短学期课程（仅"秋"或仅"冬"、仅"春"或仅"夏"）在指定日期是否处于行课期
-         * 在第8~9周交界处预留安全缓冲重叠期，确保补课与调休不漏巡检
+         * 若已同步校历精确起止日期则优先按校历边界判断；未同步时回退至月日安全缓冲区间
          */
-        fun isSubSemesterHavingClassOnDate(semesterHalf: String, date: LocalDate): Boolean {
+        fun isSubSemesterHavingClassOnDate(
+            semesterHalf: String,
+            date: LocalDate,
+            calendar: ZjuAcademicCalendarConfig? = null
+        ): Boolean {
             val s = semesterHalf.trim()
             if (s.isEmpty() || s.contains("秋冬") || s.contains("春夏")) return true
+            val firstStart = calendar?.parsedFirstHalfStart()
+            val firstEnd = calendar?.parsedFirstHalfEnd()
+            val secondStart = calendar?.parsedSecondHalfStart()
+            val secondEnd = calendar?.parsedSecondHalfEnd()
+            val calMatchesTerm = calendar != null &&
+                calendar.semesterId == currentForDate(date).semesterId &&
+                firstStart != null && firstEnd != null && secondStart != null && secondEnd != null
+            if (calMatchesTerm) {
+                return when {
+                    (s.contains("秋") && !s.contains("冬")) || (s.contains("春") && !s.contains("夏")) ->
+                        !date.isBefore(firstStart) && !date.isAfter(firstEnd)
+                    (s.contains("冬") && !s.contains("秋")) || (s.contains("夏") && !s.contains("春")) ->
+                        !date.isBefore(secondStart) && !date.isAfter(secondEnd)
+                    else -> true
+                }
+            }
             val m = date.monthValue
             val d = date.dayOfMonth
             return when {
@@ -450,10 +473,361 @@ data class ZjuAcademicTermInfo(
 }
 
 /**
- * 浙江大学官方作息时间表（第 1 ~ 15 节精确起止分钟数）与上下课 ±5 分钟轮询窗口计算器
+ * 浙大校历单条调休对调记录（参考 Celechron exchange 结构：前 8 位放假日，后 8 位补课日）
+ */
+data class ZjuCalendarExchange(
+    val holidayDateIso: String, // yyyy-MM-dd（原上课日改为放假）
+    val workdayDateIso: String, // yyyy-MM-dd（实际按 holidayDateIso 课表行课）
+    val name: String
+)
+
+enum class ZjuCalendarDayKind {
+    NORMAL,
+    HOLIDAY,
+    EXCHANGE_HOLIDAY,
+    EXCHANGE_WORKDAY
+}
+
+/**
+ * 某一自然日经浙大校历解析后的实际行课语义
+ */
+data class ZjuCalendarDayAdjustment(
+    val date: LocalDate,
+    val kind: ZjuCalendarDayKind,
+    val labelName: String = "",
+    val effectiveSourceDate: LocalDate = date,
+    val targetDate: LocalDate? = null
+) {
+    val isAdjusted: Boolean get() = kind != ZjuCalendarDayKind.NORMAL
+    val isOffDay: Boolean get() = kind == ZjuCalendarDayKind.HOLIDAY || kind == ZjuCalendarDayKind.EXCHANGE_HOLIDAY
+
+    /**
+     * 后台签到守护卡片小字展示文本（仅当 isAdjusted == true 时非空）
+     */
+    val guardNoticeText: String?
+        get() = when (kind) {
+            ZjuCalendarDayKind.NORMAL -> null
+            ZjuCalendarDayKind.HOLIDAY -> {
+                val clean = labelName.ifBlank { "节假日" }
+                "今日校历调休：${clean}放假（常规课表不轮询）"
+            }
+            ZjuCalendarDayKind.EXCHANGE_HOLIDAY -> {
+                val clean = labelName.ifBlank { "节假日" }
+                val srcWeek = ZjuBellSchedule.weekdayName(date.dayOfWeek.value)
+                val targetPart = targetDate?.let { "，原${srcWeek}课调至 ${it.monthValue}月${it.dayOfMonth}日" }.orEmpty()
+                "今日校历调休：${clean}放假$targetPart"
+            }
+            ZjuCalendarDayKind.EXCHANGE_WORKDAY -> {
+                val clean = labelName.ifBlank { "节假日" }
+                val srcWeek = ZjuBellSchedule.weekdayName(effectiveSourceDate.dayOfWeek.value)
+                "今日校历调休：${clean}调休（按${srcWeek}课表行课）"
+            }
+        }
+
+    /**
+     * 常驻通知栏精简调休前缀
+     */
+    val compactNotificationTag: String?
+        get() = when (kind) {
+            ZjuCalendarDayKind.NORMAL -> null
+            ZjuCalendarDayKind.HOLIDAY -> "${labelName.ifBlank { "节假日" }}放假"
+            ZjuCalendarDayKind.EXCHANGE_HOLIDAY -> "${labelName.ifBlank { "节假日" }}放假"
+            ZjuCalendarDayKind.EXCHANGE_WORKDAY ->
+                "${labelName.ifBlank { "节假日" }}调休(按${ZjuBellSchedule.weekdayName(effectiveSourceDate.dayOfWeek.value)})"
+        }
+}
+
+/**
+ * 浙大校历与调休配置（兼容 Celechron `http://calendar.celechron.top/{semesterId}.json` 格式）
+ */
+data class ZjuAcademicCalendarConfig(
+    val semesterId: String = "",
+    val firstHalfStartIso: String = "",
+    val firstHalfEndIso: String = "",
+    val secondHalfStartIso: String = "",
+    val secondHalfEndIso: String = "",
+    val holidays: Map<String, String> = emptyMap(), // yyyy-MM-dd -> 节假日名称（合并 holiday 与 dummy）
+    val exchanges: List<ZjuCalendarExchange> = emptyList(),
+    val fetchedAtMillis: Long = 0L,
+    val sourceLabel: String = "Celechron 校历"
+) {
+    fun parsedFirstHalfStart(): LocalDate? = parseIso(firstHalfStartIso)
+    fun parsedFirstHalfEnd(): LocalDate? = parseIso(firstHalfEndIso)
+    fun parsedSecondHalfStart(): LocalDate? = parseIso(secondHalfStartIso)
+    fun parsedSecondHalfEnd(): LocalDate? = parseIso(secondHalfEndIso)
+
+    @Suppress("USELESS_ELVIS")
+    fun isValid(): Boolean =
+        (semesterId ?: "").isNotBlank() &&
+            parsedFirstHalfStart() != null &&
+            parsedFirstHalfEnd() != null &&
+            parsedSecondHalfStart() != null &&
+            parsedSecondHalfEnd() != null
+
+    /**
+     * 解析指定自然日 [date] 在校历下的放假/对调语义：
+     * 1. 若命中小长假对调的补课端（workdayDate），按原放假日（holidayDate）课表行课；
+     * 2. 若命中对调的放假端（holidayDate），当日放假并标注调往日期；
+     * 3. 若命中 holiday / dummy，当日放假；
+     * 4. 其余返回 NORMAL。
+     */
+    @Suppress("USELESS_ELVIS")
+    fun resolveDate(date: LocalDate): ZjuCalendarDayAdjustment {
+        val dateIso = date.toString()
+        val safeExchanges = exchanges ?: emptyList()
+        val safeHolidays = holidays ?: emptyMap()
+        for (ex in safeExchanges) {
+            if (ex.workdayDateIso == dateIso) {
+                val src = parseIso(ex.holidayDateIso) ?: date
+                return ZjuCalendarDayAdjustment(
+                    date = date,
+                    kind = ZjuCalendarDayKind.EXCHANGE_WORKDAY,
+                    labelName = ex.name ?: "",
+                    effectiveSourceDate = src,
+                    targetDate = src
+                )
+            }
+        }
+        for (ex in safeExchanges) {
+            if (ex.holidayDateIso == dateIso) {
+                val target = parseIso(ex.workdayDateIso)
+                return ZjuCalendarDayAdjustment(
+                    date = date,
+                    kind = ZjuCalendarDayKind.EXCHANGE_HOLIDAY,
+                    labelName = ex.name ?: "",
+                    effectiveSourceDate = date,
+                    targetDate = target
+                )
+            }
+        }
+        val holName = safeHolidays[dateIso]
+        if (holName != null) {
+            return ZjuCalendarDayAdjustment(
+                date = date,
+                kind = ZjuCalendarDayKind.HOLIDAY,
+                labelName = holName,
+                effectiveSourceDate = date
+            )
+        }
+        return ZjuCalendarDayAdjustment(
+            date = date,
+            kind = ZjuCalendarDayKind.NORMAL,
+            effectiveSourceDate = date
+        )
+    }
+
+    /**
+     * 解析某一次性自定义日期参与校历调休后的实际执行日期：
+     * - 若该日期在对调中被调往 workdayDate，则返回 workdayDate；
+     * - 若该日期为纯放假日（无补课对调），返回 null（跳过）；
+     * - 否则原样返回该日期。
+     */
+    fun resolveAdjustedOneTimeDate(originalDate: LocalDate): LocalDate? {
+        val adj = resolveDate(originalDate)
+        return when (adj.kind) {
+            ZjuCalendarDayKind.EXCHANGE_HOLIDAY -> adj.targetDate
+            ZjuCalendarDayKind.HOLIDAY -> null
+            ZjuCalendarDayKind.NORMAL, ZjuCalendarDayKind.EXCHANGE_WORKDAY -> originalDate
+        }
+    }
+
+    companion object {
+        const val CELECHRON_CALENDAR_BASE_URL = "http://calendar.celechron.top/"
+        private val COMPACT_DATE_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyyMMdd")
+
+        fun buildCalendarUrl(semesterId: String): String =
+            "$CELECHRON_CALENDAR_BASE_URL$semesterId.json"
+
+        private fun parseCompactDate(raw: String?): LocalDate? {
+            val s = raw?.trim().orEmpty()
+            if (s.length != 8 || !s.all { it.isDigit() }) return null
+            return runCatching { LocalDate.parse(s, COMPACT_DATE_FMT) }.getOrNull()
+        }
+
+        private fun parseIso(raw: String?): LocalDate? {
+            val s = raw?.trim().orEmpty()
+            if (s.length < 10) return null
+            return runCatching { LocalDate.parse(s.substring(0, 10)) }.getOrNull()
+        }
+
+        fun parseCelechronJson(
+            semesterId: String,
+            rawJson: String,
+            fetchedAtMillis: Long = System.currentTimeMillis()
+        ): ZjuAcademicCalendarConfig? {
+            val cleanSem = semesterId.trim()
+            if (cleanSem.isEmpty() || rawJson.isBlank()) return null
+            return runCatching {
+                val root = JsonParser.parseString(rawJson).takeIf { it.isJsonObject }?.asJsonObject
+                    ?: return null
+                val startEndArr = root.get("startEnd")?.takeIf { it.isJsonArray }?.asJsonArray
+                    ?: return null
+                if (startEndArr.size() != 4) return null
+                val bounds = (0 until 4).map { idx ->
+                    val el = startEndArr[idx]
+                    val str = if (el != null && el.isJsonPrimitive) el.asString else ""
+                    parseCompactDate(str) ?: return null
+                }
+
+                val exchanges = mutableListOf<ZjuCalendarExchange>()
+                val exchangeWorkdayIsos = mutableSetOf<String>()
+                root.get("exchange")?.takeIf { it.isJsonObject }?.asJsonObject?.entrySet()?.forEach { (k, v) ->
+                    val cleanKey = k.trim()
+                    if (cleanKey.length >= 16) {
+                        val holidayDate = parseCompactDate(cleanKey.substring(0, 8))
+                        val workdayDate = parseCompactDate(cleanKey.substring(8, 16))
+                        val name = if (v != null && v.isJsonPrimitive) v.asString.trim() else ""
+                        if (holidayDate != null && workdayDate != null) {
+                            exchanges.add(
+                                ZjuCalendarExchange(
+                                    holidayDateIso = holidayDate.toString(),
+                                    workdayDateIso = workdayDate.toString(),
+                                    name = name.ifBlank { "节假日" }
+                                )
+                            )
+                            exchangeWorkdayIsos.add(workdayDate.toString())
+                        }
+                    }
+                }
+
+                val holidays = linkedMapOf<String, String>()
+                fun harvestHolidays(key: String) {
+                    root.get(key)?.takeIf { it.isJsonObject }?.asJsonObject?.entrySet()?.forEach { (k, v) ->
+                        val date = parseCompactDate(k) ?: return@forEach
+                        val iso = date.toString()
+                        if (iso in exchangeWorkdayIsos) return@forEach
+                        val name = if (v != null && v.isJsonPrimitive) v.asString.trim() else ""
+                        holidays.putIfAbsent(iso, name.ifBlank { "节假日" })
+                    }
+                }
+                harvestHolidays("holiday")
+                harvestHolidays("dummy")
+
+                ZjuAcademicCalendarConfig(
+                    semesterId = cleanSem,
+                    firstHalfStartIso = bounds[0].toString(),
+                    firstHalfEndIso = bounds[1].toString(),
+                    secondHalfStartIso = bounds[2].toString(),
+                    secondHalfEndIso = bounds[3].toString(),
+                    holidays = holidays,
+                    exchanges = exchanges,
+                    fetchedAtMillis = fetchedAtMillis,
+                    sourceLabel = "Celechron 校历"
+                )
+            }.getOrNull()
+        }
+    }
+}
+
+/**
+ * 用户自定义课表外轮询时段（支持每周多选或一次性指定日期，并可单独控制是否参与校历调休）
+ */
+data class CustomPollingWindow(
+    val id: String,
+    val label: String = "",
+    val daysOfWeek: List<Int> = emptyList(),      // 1 = 周一 .. 7 = 周日
+    val startMinuteOfDay: Int = 19 * 60,          // 0 .. 1438
+    val endMinuteOfDay: Int = 21 * 60,            // start + 1 .. 1439
+    val followCalendarAdjustment: Boolean = true, // 是否参与校历调休
+    val isOneTime: Boolean = false,               // 是否为一次性时段
+    val oneTimeDateIso: String = "",              // yyyy-MM-dd（仅 isOneTime == true 时有效）
+    val enabled: Boolean = true
+) {
+    val displayTitle: String
+        get() = label.trim().ifBlank { if (isOneTime) "一次性时段" else "自定义时段" }
+
+    val timeRangeText: String
+        get() = "${ZjuBellSchedule.formatMinuteOfDay(startMinuteOfDay)}-${ZjuBellSchedule.formatMinuteOfDay(endMinuteOfDay)}"
+
+    @Suppress("USELESS_ELVIS")
+    fun parsedOneTimeDate(): LocalDate? {
+        val s = (oneTimeDateIso ?: "").trim()
+        if (s.length < 10) return null
+        return runCatching { LocalDate.parse(s.substring(0, 10)) }.getOrNull()
+    }
+
+    fun effectiveOneTimeDate(calendar: ZjuAcademicCalendarConfig? = null): LocalDate? {
+        if (!isOneTime) return null
+        val raw = parsedOneTimeDate() ?: return null
+        return if (followCalendarAdjustment && calendar != null) {
+            calendar.resolveAdjustedOneTimeDate(raw)
+        } else {
+            raw
+        }
+    }
+
+    fun isExpiredAt(
+        now: LocalDateTime = LocalDateTime.now(),
+        calendar: ZjuAcademicCalendarConfig? = null
+    ): Boolean {
+        if (!isOneTime) return false
+        val effDate = effectiveOneTimeDate(calendar) ?: return true
+        val today = now.toLocalDate()
+        if (effDate.isBefore(today)) return true
+        if (effDate == today) {
+            val nowSec = now.hour * 3600 + now.minute * 60 + now.second
+            return nowSec > endMinuteOfDay.coerceIn(0, 24 * 60 - 1) * 60
+        }
+        return false
+    }
+
+    fun scheduleSummaryText(): String {
+        val datePart = if (isOneTime) {
+            val d = parsedOneTimeDate()
+            if (d != null) "一次性 ${d.monthValue}月${d.dayOfMonth}日" else "一次性"
+        } else {
+            val sorted = daysOfWeek.filter { it in 1..7 }.distinct().sorted()
+            when {
+                sorted.size == 7 -> "每天"
+                sorted == listOf(1, 2, 3, 4, 5) -> "工作日"
+                sorted == listOf(6, 7) -> "周末"
+                sorted.isEmpty() -> "未选星期"
+                else -> "每" + sorted.joinToString("、") { ZjuBellSchedule.weekdayName(it) }
+            }
+        }
+        val calPart = if (followCalendarAdjustment) "参与调休" else "不参与调休"
+        return "$datePart $timeRangeText · $calPart"
+    }
+
+    @Suppress("USELESS_ELVIS")
+    fun sanitized(): CustomPollingWindow? {
+        val cleanId = (id ?: "").trim()
+        if (cleanId.isEmpty()) return null
+        val safeStart = startMinuteOfDay.coerceIn(0, 24 * 60 - 2)
+        val safeEnd = endMinuteOfDay.coerceIn(safeStart + 1, 24 * 60 - 1)
+        val safeDays = (daysOfWeek ?: emptyList()).filter { it in 1..7 }.distinct().sorted()
+        val safeDate = parsedOneTimeDate()?.toString().orEmpty()
+        if (isOneTime && safeDate.isEmpty()) return null
+        if (!isOneTime && safeDays.isEmpty()) return null
+        return copy(
+            id = cleanId,
+            label = (label ?: "").trim().take(24),
+            daysOfWeek = if (isOneTime) emptyList() else safeDays,
+            startMinuteOfDay = safeStart,
+            endMinuteOfDay = safeEnd,
+            oneTimeDateIso = if (isOneTime) safeDate else ""
+        )
+    }
+
+    fun toPseudoScheduleSlot(effectiveDayOfWeek: Int): CourseScheduleSlot = CourseScheduleSlot(
+        courseName = displayTitle,
+        dayOfWeek = effectiveDayOfWeek.coerceIn(1, 7),
+        startPeriod = 0,
+        endPeriod = 0,
+        startMinuteOfDay = startMinuteOfDay,
+        endMinuteOfDay = endMinuteOfDay,
+        semesterHalf = "",
+        location = if (isOneTime) "一次性自定义" else "自定义时段",
+        teacher = ""
+    )
+}
+
+/**
+ * 浙江大学官方作息时间表（第 1 ~ 15 节精确起止分钟数）与上下课 ±5 分钟轮询窗口计算器（支持校历调休与自定义时段）
  */
 object ZjuBellSchedule {
     const val DEFAULT_BUFFER_MINUTES = 5
+    private const val MAX_LOOKAHEAD_DAYS = 14
 
     // periodNumber -> Pair(startMinuteOfDay, endMinuteOfDay)
     private val PERIOD_MINUTES: Map<Int, Pair<Int, Int>> = mapOf(
@@ -501,9 +875,11 @@ object ZjuBellSchedule {
     data class WindowEvaluation(
         val isActiveNow: Boolean,
         val activeSlot: CourseScheduleSlot? = null,
+        val activeCustomWindow: CustomPollingWindow? = null,
         val nextSlot: CourseScheduleSlot? = null,
         val nextWindowStartLabel: String? = null,
-        val millisUntilNextWindow: Long? = null
+        val millisUntilNextWindow: Long? = null,
+        val todayAdjustment: ZjuCalendarDayAdjustment? = null
     )
 
     /**
@@ -518,108 +894,204 @@ object ZjuBellSchedule {
     }
 
     /**
-     * 单遍 O(N) 零排序轮询窗口计算器：
-     * 判断当前时刻是否命中本学期任一课程的 [上课前5分钟, 下课后5分钟] 区间，
-     * 未命中时单次扫描直接算出未来 7 天内最近一场待开启课程窗口，消除多轮过滤与中间列表排序开销。
+     * 支持校历调休与自定义课表外时段的轮询窗口计算器：
+     * - 常规课表时段自动遵循校历放假（holiday/dummy）与对调（exchange，补课日按原放假日星期与短学期判定）并带 ±bufferMinutes 缓冲；
+     * - 自定义课表外时段支持周期每周多选与一次性指定日期，按各条目的 followCalendarAdjustment 独立决定是否跟随校历调休；
+     * - 未命中当前窗口时向前扫描最多 14 天（覆盖国庆等长假跨周场景）及全部未过期一次性时段，算出精确的下次自动开启时间。
      */
     fun evaluatePollingWindow(
         slots: List<CourseScheduleSlot>,
         now: LocalDateTime = LocalDateTime.now(),
-        bufferMinutes: Int = DEFAULT_BUFFER_MINUTES
+        bufferMinutes: Int = DEFAULT_BUFFER_MINUTES,
+        customWindows: List<CustomPollingWindow> = emptyList(),
+        calendar: ZjuAcademicCalendarConfig? = null
     ): WindowEvaluation {
-        if (slots.isEmpty()) {
-            return WindowEvaluation(isActiveNow = false)
+        val today = now.toLocalDate()
+        val todayAdj = calendar?.resolveDate(today)
+        val activeCustom = customWindows.filter { it.enabled }
+        if (slots.isEmpty() && activeCustom.isEmpty()) {
+            return WindowEvaluation(
+                isActiveNow = false,
+                todayAdjustment = todayAdj
+            )
         }
 
-        val today = now.toLocalDate()
-        val todayDow = today.dayOfWeek.value // 1 (Mon) .. 7 (Sun)
         val nowSecondOfDay = now.hour * 3600 + now.minute * 60 + now.second
         val maxEndMinute = 24 * 60 - 1
 
         var bestNextSlot: CourseScheduleSlot? = null
+        var bestNextTitle: String = ""
         var bestSecondsUntil = Long.MAX_VALUE
-        var bestDayOffset = Int.MAX_VALUE
+        var bestDayOffset = Long.MAX_VALUE
         var bestWinStartMin = Int.MAX_VALUE
-        var bestCandidateDow = 1
+        var bestCandidateDate: LocalDate = today
 
-        for (slot in slots) {
-            val dow = slot.dayOfWeek
-            if (dow !in 1..7) continue
-
-            val winStartMin = (slot.startMinuteOfDay - bufferMinutes).coerceAtLeast(0)
+        fun considerNextCandidate(
+            candidateDate: LocalDate,
+            dayOffset: Long,
+            winStartMin: Int,
+            slot: CourseScheduleSlot,
+            displayTitle: String
+        ) {
             val winStartSec = winStartMin * 60
-            val winEndSec = (slot.endMinuteOfDay + bufferMinutes).coerceAtMost(maxEndMinute) * 60
-
-            // 1. 优先命中当天进行中的课堂窗口
-            if (dow == todayDow &&
-                nowSecondOfDay in winStartSec..winEndSec &&
-                ZjuAcademicTermInfo.isSubSemesterHavingClassOnDate(slot.semesterHalf, today)
-            ) {
-                return WindowEvaluation(
-                    isActiveNow = true,
-                    activeSlot = slot
-                )
-            }
-
-            // 2. O(1) 模运算推算该课程在未来 0..7 天内最早出现的有效开课窗口
-            val baseOffset = (dow - todayDow + 7) % 7
-            val firstOffset = if (baseOffset == 0 && winStartSec <= nowSecondOfDay) 7 else baseOffset
-            val candidateDate = today.plusDays(firstOffset.toLong())
-            val effectiveOffset = when {
-                ZjuAcademicTermInfo.isSubSemesterHavingClassOnDate(slot.semesterHalf, candidateDate) -> firstOffset
-                firstOffset == 0 &&
-                    ZjuAcademicTermInfo.isSubSemesterHavingClassOnDate(slot.semesterHalf, today.plusDays(7L)) -> 7
-                else -> -1
-            }
-            if (effectiveOffset < 0) continue
-
-            val secondsUntil = if (effectiveOffset == 0) {
+            val secondsUntil = if (dayOffset == 0L) {
                 (winStartSec - nowSecondOfDay).toLong()
             } else {
-                (effectiveOffset * 86400L) - nowSecondOfDay + winStartSec
+                (dayOffset * 86400L) - nowSecondOfDay + winStartSec
             }
+            if (secondsUntil <= 0L) return
             if (secondsUntil < bestSecondsUntil ||
                 (secondsUntil == bestSecondsUntil && slot.startMinuteOfDay < (bestNextSlot?.startMinuteOfDay ?: Int.MAX_VALUE))
             ) {
                 bestSecondsUntil = secondsUntil
                 bestNextSlot = slot
-                bestDayOffset = effectiveOffset
+                bestNextTitle = displayTitle
+                bestDayOffset = dayOffset
                 bestWinStartMin = winStartMin
-                bestCandidateDow = dow
+                bestCandidateDate = candidateDate
             }
         }
 
-        val next = bestNextSlot ?: return WindowEvaluation(isActiveNow = false)
-        val dayPrefix = when (bestDayOffset) {
-            0 -> "今日"
-            1 -> "明日"
-            else -> weekdayName(bestCandidateDow)
+        // 1. 按天遍历 [0..MAX_LOOKAHEAD_DAYS]（含今天）评估常规课表与周期自定义时段
+        for (offset in 0..MAX_LOOKAHEAD_DAYS) {
+            val date = today.plusDays(offset.toLong())
+            val dayAdj = calendar?.resolveDate(date)
+            val isOffDay = dayAdj?.isOffDay == true
+            val effectiveSourceDate = dayAdj?.effectiveSourceDate ?: date
+            val effectiveDow = effectiveSourceDate.dayOfWeek.value
+            val naturalDow = date.dayOfWeek.value
+
+            // 1A. 常规课表时段（始终参与校历调休）
+            if (!isOffDay) {
+                for (slot in slots) {
+                    if (slot.dayOfWeek != effectiveDow) continue
+                    if (!ZjuAcademicTermInfo.isSubSemesterHavingClassOnDate(slot.semesterHalf, effectiveSourceDate, calendar)) {
+                        continue
+                    }
+                    val winStartMin = (slot.startMinuteOfDay - bufferMinutes).coerceAtLeast(0)
+                    val winStartSec = winStartMin * 60
+                    val winEndSec = (slot.endMinuteOfDay + bufferMinutes).coerceAtMost(maxEndMinute) * 60
+                    if (offset == 0 && nowSecondOfDay in winStartSec..winEndSec) {
+                        return WindowEvaluation(
+                            isActiveNow = true,
+                            activeSlot = slot,
+                            todayAdjustment = todayAdj
+                        )
+                    }
+                    if (offset > 0 || winStartSec > nowSecondOfDay) {
+                        considerNextCandidate(
+                            candidateDate = date,
+                            dayOffset = offset.toLong(),
+                            winStartMin = winStartMin,
+                            slot = slot,
+                            displayTitle = "《${slot.courseName}》"
+                        )
+                    }
+                }
+            }
+
+            // 1B. 周期自定义课表外时段
+            for (cw in activeCustom) {
+                if (cw.isOneTime) continue
+                val matchedToday = if (cw.followCalendarAdjustment) {
+                    !isOffDay && effectiveDow in cw.daysOfWeek
+                } else {
+                    naturalDow in cw.daysOfWeek
+                }
+                if (!matchedToday) continue
+                val winStartMin = cw.startMinuteOfDay.coerceIn(0, maxEndMinute)
+                val winStartSec = winStartMin * 60
+                val winEndSec = cw.endMinuteOfDay.coerceIn(winStartMin, maxEndMinute) * 60
+                val pseudoSlot = cw.toPseudoScheduleSlot(if (cw.followCalendarAdjustment) effectiveDow else naturalDow)
+                if (offset == 0 && nowSecondOfDay in winStartSec..winEndSec) {
+                    return WindowEvaluation(
+                        isActiveNow = true,
+                        activeSlot = pseudoSlot,
+                        activeCustomWindow = cw,
+                        todayAdjustment = todayAdj
+                    )
+                }
+                if (offset > 0 || winStartSec > nowSecondOfDay) {
+                    considerNextCandidate(
+                        candidateDate = date,
+                        dayOffset = offset.toLong(),
+                        winStartMin = winStartMin,
+                        slot = pseudoSlot,
+                        displayTitle = cw.displayTitle
+                    )
+                }
+            }
         }
-        val label = "$dayPrefix ${formatMinuteOfDay(bestWinStartMin)}（《${next.courseName}》）"
+
+        // 2. 评估所有一次性自定义时段（允许超过 14 天之后的未来指定日期）
+        for (cw in activeCustom) {
+            if (!cw.isOneTime) continue
+            val effDate = cw.effectiveOneTimeDate(calendar) ?: continue
+            val dayOffset = ChronoUnit.DAYS.between(today, effDate)
+            if (dayOffset < 0L) continue
+            val winStartMin = cw.startMinuteOfDay.coerceIn(0, maxEndMinute)
+            val winStartSec = winStartMin * 60
+            val winEndSec = cw.endMinuteOfDay.coerceIn(winStartMin, maxEndMinute) * 60
+            val pseudoSlot = cw.toPseudoScheduleSlot(effDate.dayOfWeek.value)
+            if (dayOffset == 0L && nowSecondOfDay in winStartSec..winEndSec) {
+                return WindowEvaluation(
+                    isActiveNow = true,
+                    activeSlot = pseudoSlot,
+                    activeCustomWindow = cw,
+                    todayAdjustment = todayAdj
+                )
+            }
+            if (dayOffset > 0L || winStartSec > nowSecondOfDay) {
+                considerNextCandidate(
+                    candidateDate = effDate,
+                    dayOffset = dayOffset,
+                    winStartMin = winStartMin,
+                    slot = pseudoSlot,
+                    displayTitle = cw.displayTitle
+                )
+            }
+        }
+
+        val next = bestNextSlot ?: return WindowEvaluation(
+            isActiveNow = false,
+            todayAdjustment = todayAdj
+        )
+        val dayPrefix = when {
+            bestDayOffset == 0L -> "今日"
+            bestDayOffset == 1L -> "明日"
+            bestDayOffset in 2L..7L -> weekdayName(bestCandidateDate.dayOfWeek.value)
+            else -> "${bestCandidateDate.monthValue}月${bestCandidateDate.dayOfMonth}日"
+        }
+        val label = "$dayPrefix ${formatMinuteOfDay(bestWinStartMin)}（$bestNextTitle）"
         return WindowEvaluation(
             isActiveNow = false,
             nextSlot = next,
             nextWindowStartLabel = label,
-            millisUntilNextWindow = (bestSecondsUntil * 1000L).coerceAtLeast(1000L)
+            millisUntilNextWindow = (bestSecondsUntil * 1000L).coerceAtLeast(1000L),
+            todayAdjustment = todayAdj
         )
     }
 
     /**
-     * 返回当前时刻正在进行中的全部课堂时段（用于「课堂实时列表」全上课期间直接展示智云课堂跳转入口）
+     * 返回当前时刻正在进行中的全部课堂时段（用于「课堂实时列表」全上课期间直接展示智云课堂跳转入口，支持校历调休）
      */
     fun findOngoingClassSlots(
         slots: List<CourseScheduleSlot>,
         now: LocalDateTime = LocalDateTime.now(),
-        bufferMinutes: Int = DEFAULT_BUFFER_MINUTES
+        bufferMinutes: Int = DEFAULT_BUFFER_MINUTES,
+        calendar: ZjuAcademicCalendarConfig? = null
     ): List<CourseScheduleSlot> {
         if (slots.isEmpty()) return emptyList()
         val today = now.toLocalDate()
-        val todayDow = today.dayOfWeek.value
+        val dayAdj = calendar?.resolveDate(today)
+        if (dayAdj?.isOffDay == true) return emptyList()
+        val effectiveSourceDate = dayAdj?.effectiveSourceDate ?: today
+        val effectiveDow = effectiveSourceDate.dayOfWeek.value
         val nowSecondOfDay = now.hour * 3600 + now.minute * 60 + now.second
         return slots
             .filter { slot ->
-                slot.dayOfWeek == todayDow &&
-                    ZjuAcademicTermInfo.isSubSemesterHavingClassOnDate(slot.semesterHalf, today)
+                slot.dayOfWeek == effectiveDow &&
+                    ZjuAcademicTermInfo.isSubSemesterHavingClassOnDate(slot.semesterHalf, effectiveSourceDate, calendar)
             }
             .filter { slot ->
                 val winStartSec = (slot.startMinuteOfDay - bufferMinutes).coerceAtLeast(0) * 60
@@ -906,16 +1378,19 @@ data class AppConfig(
     val enableAlarmVibration: Boolean = true,
     val enableAlarmSound: Boolean = true,
     val forceMaxAlarmVolume: Boolean = true,     // 闹钟声道强制拉升至 80% 音量（仅调用闹钟功能开启时生效）
+    val customAlarmRingtoneUri: String = "",     // 空字符串表示使用系统默认闹钟铃声
+    val customAlarmRingtoneTitle: String = "",   // 展示用铃声名称，空则显示「系统默认闹钟铃声」
 
     // 权限自检与保活增强配置
     val dashboardPermissionSelfCheckDismissed: Boolean = false,
     val hideFromRecents: Boolean = false,
 
-    // 全局外观主题、页面动效、第三方地图 SDK 隐私合规状态与自定义中继地址（不随账号切换变化）
+    // 全局外观主题、页面动效、第三方地图 SDK 隐私合规状态、自定义中继地址与内置浏览器电脑端模式（不随账号切换变化）
     val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
     val animationMode: AppAnimationMode = AppAnimationMode.MICRO_FADE,
     val amapPrivacyAgreed: Boolean = false,
-    val customQrRelayUrl: String = ""
+    val customQrRelayUrl: String = "",
+    val browserDesktopMode: Boolean = false
 ) {
     fun effectiveQrRelayUrl(): String =
         io.github.genzju.tronalarm.data.protocol.CoreProtocols
@@ -1408,6 +1883,7 @@ data class NetworkConnectivityReport(
         const val ID_ZHIYUN_API = "zhiyun_api"
         const val ID_ZDBK = "zdbk"
         const val ID_YJSY = "yjsy"
+        const val ID_CALENDAR = "calendar"
         const val ID_RELAY = "relay"
         const val ID_AMAP = "amap"
 
