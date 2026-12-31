@@ -13,6 +13,7 @@ import io.github.genzju.tronalarm.data.model.CampusLocationPreset
 import io.github.genzju.tronalarm.data.model.CourseLocationBinding
 import io.github.genzju.tronalarm.data.model.CourseScheduleSlot
 import io.github.genzju.tronalarm.data.model.CustomPollingWindow
+import io.github.genzju.tronalarm.data.model.GuardStatistics
 import io.github.genzju.tronalarm.data.model.PollingScheduleMode
 import io.github.genzju.tronalarm.data.model.PresetCoordinateOverride
 import io.github.genzju.tronalarm.data.model.RadarLocationExportBundle
@@ -234,6 +235,9 @@ class SecurePrefsStore(context: Context) {
     private val _historyFlow = MutableStateFlow(loadHistoryInternal())
     val historyFlow: StateFlow<List<SignHistoryEntry>> = _historyFlow.asStateFlow()
 
+    private val _guardStatsFlow = MutableStateFlow(loadGuardStatisticsInternal())
+    val guardStatsFlow: StateFlow<GuardStatistics> = _guardStatsFlow.asStateFlow()
+
     private val _activeAccountIdFlow = MutableStateFlow(prefs.getString(KEY_ACTIVE_ACCOUNT_ID, "").orEmpty())
     val activeAccountIdFlow: StateFlow<String> = _activeAccountIdFlow.asStateFlow()
 
@@ -317,6 +321,62 @@ class SecurePrefsStore(context: Context) {
             if (last == dateKey) return false
             prefs.edit().putString(KEY_LAST_DAILY_ONLINE_CHECK_DATE, dateKey).apply()
             return true
+        }
+    }
+
+    fun getLastDailyCalendarSyncDate(): String =
+        prefs.getString(KEY_LAST_DAILY_CALENDAR_SYNC_DATE, null).orEmpty()
+
+    fun tryClaimDailyCalendarSyncForDate(dateKey: String): Boolean {
+        if (dateKey.isBlank()) return false
+        synchronized(vaultLock) {
+            val last = prefs.getString(KEY_LAST_DAILY_CALENDAR_SYNC_DATE, null).orEmpty()
+            if (last == dateKey) return false
+            prefs.edit().putString(KEY_LAST_DAILY_CALENDAR_SYNC_DATE, dateKey).apply()
+            return true
+        }
+    }
+
+    fun markDailyCalendarSyncForDate(dateKey: String) {
+        if (dateKey.isBlank()) return
+        synchronized(vaultLock) {
+            prefs.edit().putString(KEY_LAST_DAILY_CALENDAR_SYNC_DATE, dateKey).apply()
+        }
+    }
+
+    fun releaseDailyCalendarSyncClaimIfMatches(dateKey: String) {
+        if (dateKey.isBlank()) return
+        synchronized(vaultLock) {
+            if (prefs.getString(KEY_LAST_DAILY_CALENDAR_SYNC_DATE, null) == dateKey) {
+                prefs.edit().remove(KEY_LAST_DAILY_CALENDAR_SYNC_DATE).apply()
+            }
+        }
+    }
+
+    fun recordPollStat(success: Boolean, today: java.time.LocalDate = java.time.LocalDate.now()) {
+        synchronized(vaultLock) {
+            val updated = _guardStatsFlow.value.recordPoll(success = success, today = today)
+            prefs.edit().putString(KEY_GUARD_STATISTICS, gson.toJson(updated)).apply()
+            _guardStatsFlow.value = updated
+        }
+    }
+
+    fun recordSignStat(success: Boolean, today: java.time.LocalDate = java.time.LocalDate.now()) {
+        synchronized(vaultLock) {
+            val updated = _guardStatsFlow.value.recordSign(success = success, today = today)
+            prefs.edit().putString(KEY_GUARD_STATISTICS, gson.toJson(updated)).apply()
+            _guardStatsFlow.value = updated
+        }
+    }
+
+    fun resetGuardStatisticsAndHistory() {
+        synchronized(vaultLock) {
+            prefs.edit()
+                .remove(KEY_GUARD_STATISTICS)
+                .remove(KEY_HISTORY)
+                .apply()
+            _guardStatsFlow.value = GuardStatistics()
+            _historyFlow.value = emptyList()
         }
     }
 
@@ -1277,13 +1337,6 @@ class SecurePrefsStore(context: Context) {
         }
     }
 
-    fun clearHistory() {
-        synchronized(vaultLock) {
-            prefs.edit().remove(KEY_HISTORY).apply()
-            _historyFlow.value = emptyList()
-        }
-    }
-
     @Suppress("SENSELESS_COMPARISON", "USELESS_ELVIS")
     private fun loadConfigInternal(): AppConfig {
         val schemaVer = prefs.getInt(KEY_CONFIG_SCHEMA_VERSION, 1)
@@ -1491,6 +1544,15 @@ class SecurePrefsStore(context: Context) {
         }
     }
 
+    private fun loadGuardStatisticsInternal(): GuardStatistics {
+        val raw = prefs.getString(KEY_GUARD_STATISTICS, null) ?: return GuardStatistics()
+        return try {
+            gson.fromJson(raw, GuardStatistics::class.java) ?: GuardStatistics()
+        } catch (_: Exception) {
+            GuardStatistics()
+        }
+    }
+
     private fun getOrCreateSecretKey(): SecretKey {
         val ks = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
         val existing = ks.getEntry(KEYSTORE_ALIAS, null) as? KeyStore.SecretKeyEntry
@@ -1572,8 +1634,10 @@ class SecurePrefsStore(context: Context) {
         private const val KEY_ACCOUNT_PROFILE_SETTINGS_MAP = "per_account_profile_settings"
         private const val KEY_KNOWN_COURSE_NAMES = "known_tronalarm_course_names"
         private const val KEY_HISTORY = "sign_history_entries"
+        private const val KEY_GUARD_STATISTICS = "guard_statistics_json"
         private const val KEY_MONITOR_ENABLED = "monitor_enabled_by_user"
         private const val KEY_LAST_DAILY_ONLINE_CHECK_DATE = "last_daily_online_check_date"
+        private const val KEY_LAST_DAILY_CALENDAR_SYNC_DATE = "last_daily_calendar_sync_date"
         private const val KEY_LAST_UPDATE_CHECK_MILLIS = "last_github_update_check_millis"
         private const val KEY_IGNORED_UPDATE_TAG = "ignored_github_update_tag"
 

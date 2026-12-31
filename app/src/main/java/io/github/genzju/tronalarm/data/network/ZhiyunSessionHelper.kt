@@ -580,4 +580,40 @@ internal suspend fun ZjuTronAlarmClient.prepareZhiyunWebViewSessionImpl(
     )
 }
 
+/**
+ * 为内置浏览器直达学在浙大（如课程考试/随堂测试页）准备当前活跃账号会话 Cookie 与凭据，
+ * 免去在外部浏览器中重新走统一身份认证登录。
+ */
+internal suspend fun ZjuTronAlarmClient.prepareCoursesWebViewSessionImpl(
+    targetUrl: String
+): ZjuTronAlarmClient.ZhiyunWebViewSession = withContext(Dispatchers.IO) {
+    val ownerId = store.activeAccountIdFlow.value
+    val rec = if (ownerId.isNotBlank()) store.getStoredAccount(ownerId) else null
+    val deduped = linkedMapOf<String, Cookie>()
+    val now = System.currentTimeMillis()
+    for ((_, bucket) in cookieCache) {
+        synchronized(bucket) {
+            for (ck in bucket) {
+                if (ck.expiresAt > now && ck.domain.endsWith("zju.edu.cn", ignoreCase = true)) {
+                    deduped["${ck.domain.lowercase()}|${ck.path}|${ck.name}"] = ck
+                }
+            }
+        }
+    }
+    val webViewPairs = ZjuTronAlarmClient.buildWebViewCookiePairs(deduped.values)
+    ZjuTronAlarmClient.ZhiyunWebViewSession(
+        ownerAccountId = ownerId,
+        jump = ZhiyunJumpResult(
+            url = targetUrl,
+            matched = true,
+            isLiveRoom = false,
+            label = "学在浙大"
+        ),
+        bearerToken = "",
+        cookiesForWebView = webViewPairs,
+        studentId = rec?.studentId.orEmpty(),
+        password = rec?.password.orEmpty()
+    )
+}
+
 private const val ZHIYUN_HELPER_JUMP_CACHE_TTL_MS = 10 * 60 * 1000L

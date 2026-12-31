@@ -337,7 +337,7 @@ class WebLoginActivity : ComponentActivity() {
                                         ) {
                                             super.onPageStarted(view, url, favicon)
                                             // 页面脚本执行前屏蔽陀螺仪/重力动作传感器监听，防止第三方认证页面触发澎湃OS「获取设备动作与方向」
-                                            view?.evaluateJavascript(BLOCK_WEB_SENSORS_JS, null)
+                                            view?.evaluateJavascript(BrowserUserAgentHelper.BLOCK_WEB_SENSORS_JS, null)
                                             if (desktopMode) {
                                                 view?.evaluateJavascript(BrowserUserAgentHelper.DESKTOP_MODE_PATCH_JS, null)
                                             }
@@ -348,7 +348,7 @@ class WebLoginActivity : ComponentActivity() {
                                             val u = url.orEmpty()
                                             currentUrl = u
 
-                                            view?.evaluateJavascript(BLOCK_WEB_SENSORS_JS, null)
+                                            view?.evaluateJavascript(BrowserUserAgentHelper.BLOCK_WEB_SENSORS_JS, null)
                                             if (desktopMode) {
                                                 view?.evaluateJavascript(BrowserUserAgentHelper.DESKTOP_MODE_PATCH_JS, null)
                                             } else if (u.contains("zjuam.zju.edu.cn")) {
@@ -388,33 +388,6 @@ class WebLoginActivity : ComponentActivity() {
 
     companion object {
         const val EXTRA_CLEAR_COOKIES_FIRST = "clear_cookies_first"
-
-        private val BLOCK_WEB_SENSORS_JS = """
-            (function() {
-                if (window.__zjuSensorBlocked) return;
-                window.__zjuSensorBlocked = true;
-                var blockedEvents = {
-                    'deviceorientation': true,
-                    'deviceorientationabsolute': true,
-                    'devicemotion': true,
-                    'compassneedscalibration': true
-                };
-                var origAdd = EventTarget.prototype.addEventListener;
-                EventTarget.prototype.addEventListener = function(type, listener, options) {
-                    if (type && blockedEvents[String(type).toLowerCase()]) return;
-                    return origAdd.call(this, type, listener, options);
-                };
-                try {
-                    Object.defineProperty(window, 'ondeviceorientation', { set: function(){}, get: function(){ return null; } });
-                    Object.defineProperty(window, 'ondeviceorientationabsolute', { set: function(){}, get: function(){ return null; } });
-                    Object.defineProperty(window, 'ondevicemotion', { set: function(){}, get: function(){ return null; } });
-                } catch (e) {}
-                var sensorClasses = ['Gyroscope', 'Accelerometer', 'LinearAccelerationSensor', 'GravitySensor', 'AbsoluteOrientationSensor', 'RelativeOrientationSensor'];
-                for (var i = 0; i < sensorClasses.length; i++) {
-                    try { window[sensorClasses[i]] = undefined; } catch (e) {}
-                }
-            })();
-        """.trimIndent()
 
         private val ZJUAM_MOBILE_FIX_JS = """
             (function() {

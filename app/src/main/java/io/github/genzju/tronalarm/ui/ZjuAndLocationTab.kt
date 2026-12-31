@@ -2431,89 +2431,96 @@ private fun CustomCoordinateEditorDialog(
             }
         }
     ) {
-        OutlinedTextField(
-            value = nameText,
-            onValueChange = {
-                nameText = it.take(24)
-                errorHint = null
-            },
-            label = { Text("坐标名称") },
-            placeholder = { Text("如：海纳苑 2 幢") },
-            singleLine = true,
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .trackImeFocusGain()
-        )
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(AppSpacing.ItemGap)
         ) {
             OutlinedTextField(
-                value = latText,
+                value = nameText,
                 onValueChange = {
-                    latText = it.trim()
+                    nameText = it.take(24)
                     errorHint = null
-                    gpsStatusHint = null
                 },
-                label = { Text("纬度 Latitude") },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                label = { Text("坐标名称") },
+                placeholder = { Text("如：海纳苑 2 幢") },
                 singleLine = true,
                 modifier = Modifier
-                    .weight(1f)
+                    .fillMaxWidth()
                     .trackImeFocusGain()
             )
-            OutlinedTextField(
-                value = lngText,
-                onValueChange = {
-                    lngText = it.trim()
-                    errorHint = null
-                    gpsStatusHint = null
-                },
-                label = { Text("经度 Longitude") },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                singleLine = true,
-                modifier = Modifier
-                    .weight(1f)
-                    .trackImeFocusGain()
-            )
-        }
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            AppTonalButton(
-                enabled = !captureBusy,
-                onClick = {
-                    locPermLauncher.launch(
-                        arrayOf(
-                            Manifest.permission.ACCESS_FINE_LOCATION,
-                            Manifest.permission.ACCESS_COARSE_LOCATION
-                        )
-                    )
-                },
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
-                modifier = Modifier.weight(1f)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Text(
-                    text = if (captureBusy) "采集中..." else "采集当前手机坐标",
-                    fontSize = 12.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                OutlinedTextField(
+                    value = latText,
+                    onValueChange = {
+                        latText = it.trim()
+                        errorHint = null
+                        gpsStatusHint = null
+                    },
+                    label = { Text("纬度 Latitude") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true,
+                    modifier = Modifier
+                        .weight(1f)
+                        .trackImeFocusGain()
+                )
+                OutlinedTextField(
+                    value = lngText,
+                    onValueChange = {
+                        lngText = it.trim()
+                        errorHint = null
+                        gpsStatusHint = null
+                    },
+                    label = { Text("经度 Longitude") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true,
+                    modifier = Modifier
+                        .weight(1f)
+                        .trackImeFocusGain()
                 )
             }
-            AppTonalButton(
-                onClick = { showMapPicker = true },
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
-                modifier = Modifier.weight(1f)
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Text(
-                    text = "采用地图选点坐标",
-                    fontSize = 12.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                AppTonalButton(
+                    enabled = !captureBusy,
+                    onClick = {
+                        locPermLauncher.launch(
+                            arrayOf(
+                                Manifest.permission.ACCESS_FINE_LOCATION,
+                                Manifest.permission.ACCESS_COARSE_LOCATION
+                            )
+                        )
+                    },
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text(
+                        text = if (captureBusy) "采集中..." else "采集当前手机坐标",
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                AppTonalButton(
+                    onClick = { showMapPicker = true },
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text(
+                        text = "采用地图选点坐标",
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
         }
     }
@@ -2672,20 +2679,33 @@ private fun PresetCoordinateEditDialog(
         title = "${preset.fullName} · 预设经纬度",
         onDismiss = onDismiss,
         actions = {
-            AppButton(
-                onClick = {
-                    val parsedLat = latText.toDoubleOrNull()
-                    val parsedLng = lngText.toDoubleOrNull()
-                    when {
-                        parsedLat == null || parsedLat !in -90.0..90.0 ->
-                            errorHint = "请输入有效的纬度（-90 ~ 90）"
-                        parsedLng == null || parsedLng !in -180.0..180.0 ->
-                            errorHint = "请输入有效的经度（-180 ~ 180）"
-                        else -> onSave(parsedLat, parsedLng)
-                    }
-                }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(AppSpacing.ItemGap)
             ) {
-                Text("保存坐标")
+                AppOutlinedButton(
+                    enabled = isCustomized,
+                    onClick = onResetFactory,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("恢复默认", maxLines = 1)
+                }
+                AppButton(
+                    onClick = {
+                        val parsedLat = latText.toDoubleOrNull()
+                        val parsedLng = lngText.toDoubleOrNull()
+                        when {
+                            parsedLat == null || parsedLat !in -90.0..90.0 ->
+                                errorHint = "请输入有效的纬度（-90 ~ 90）"
+                            parsedLng == null || parsedLng !in -180.0..180.0 ->
+                                errorHint = "请输入有效的经度（-180 ~ 180）"
+                            else -> onSave(parsedLat, parsedLng)
+                        }
+                    },
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("保存设置", maxLines = 1)
+                }
             }
         }
     ) {
@@ -2736,15 +2756,6 @@ private fun PresetCoordinateEditDialog(
                 fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold
             )
-        }
-
-        if (isCustomized) {
-            AppTextButton(
-                onClick = onResetFactory,
-                contentPadding = PaddingValues(0.dp)
-            ) {
-                Text("恢复出厂默认坐标", color = status.danger.fg, fontSize = 13.sp)
-            }
         }
     }
 }

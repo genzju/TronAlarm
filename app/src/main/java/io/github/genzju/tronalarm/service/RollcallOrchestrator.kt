@@ -191,6 +191,7 @@ class RollcallOrchestrator(
                 lastLoggedPollErrorAtMs = nowMs
                 DiagnosticLogBuffer.log("POLL", "巡检失败: $errMsg")
             }
+            store.recordPollStat(success = false)
             _runtimeStateFlow.value = _runtimeStateFlow.value.copy(
                 lastPollTime = nowStr,
                 totalPolls = _runtimeStateFlow.value.totalPolls + 1,
@@ -200,6 +201,7 @@ class RollcallOrchestrator(
         }
         lastLoggedPollErrorKey = ""
         lastLoggedPollErrorAtMs = 0L
+        store.recordPollStat(success = true)
 
         val tasks = fetchRes.getOrDefault(emptyList())
         if (tasks.isNotEmpty()) {
@@ -406,6 +408,7 @@ class RollcallOrchestrator(
                     if (res.success) {
                         onAutoSignSucceeded(task, res.message, res.confirmedStatus)
                     } else {
+                        store.recordSignStat(success = false)
                         onManualInterventionNeeded(task, "普通签到自动提交失败：${res.message}", config)
                     }
                 } else {
@@ -432,6 +435,7 @@ class RollcallOrchestrator(
                             else ->
                                 "雷达定位签到未通过：${outcome.result.message}"
                         }
+                        store.recordSignStat(success = false)
                         onManualInterventionNeeded(task, failReason, config)
                     }
                 } else {
@@ -637,6 +641,7 @@ class RollcallOrchestrator(
         _runtimeStateFlow.value = _runtimeStateFlow.value.copy(
             autoSuccessCount = _runtimeStateFlow.value.autoSuccessCount + 1
         )
+        store.recordSignStat(success = true)
         DiagnosticLogBuffer.log("AUTO_SIGN", "成功 《${task.courseTitle}》(${task.type.displayName}): $detail")
         store.appendHistory(
             SignHistoryEntry(
@@ -733,6 +738,7 @@ class RollcallOrchestrator(
             alarmController.dismissAlarmForTask(rollcallId, RollcallType.NUMBER)
             onCancelUnclaimedZhiyunPreload?.invoke("manual_number_signed")
         }
+        store.recordSignStat(success = res.success)
         DiagnosticLogBuffer.log("MANUAL_NUM", "《$courseTitle》 code=$cleanCode success=${res.success}: ${res.message}")
         store.appendHistory(
             SignHistoryEntry(
@@ -799,8 +805,9 @@ class RollcallOrchestrator(
             handledTasks[task.rollcallId] = HandledMarker.MANUALLY_SIGNED
             clearWaitingState(task.rollcallId)
             markTaskSignedOptimistically(task.rollcallId, res.confirmedStatus)
-            alarmController.dismissAlarm()
+            alarmController.dismissAlarmForTask(task.rollcallId, task.type)
         }
+        store.recordSignStat(success = res.success)
         DiagnosticLogBuffer.log("MANUAL_RADAR", "《${task.courseTitle}》 [$label] success=${res.success}: ${res.message}")
         store.appendHistory(
             SignHistoryEntry(
@@ -871,6 +878,7 @@ class RollcallOrchestrator(
             alarmController.dismissAlarmForTask(targetId, RollcallType.QR)
             onCancelUnclaimedZhiyunPreload?.invoke("manual_qr_signed")
         }
+        store.recordSignStat(success = res.success)
         DiagnosticLogBuffer.log("MANUAL_QR", "《$targetCourseTitle》(id=$targetId) success=${res.success}: ${res.message}")
 
         store.appendHistory(

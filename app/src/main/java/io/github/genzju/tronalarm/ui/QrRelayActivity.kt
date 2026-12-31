@@ -1965,7 +1965,7 @@ private fun CustomRelayConfigDialog(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(18.dp),
+                        .padding(20.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Row(
@@ -2030,6 +2030,7 @@ private fun CustomRelayConfigDialog(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         AppOutlinedButton(
+                            enabled = currentCustomUrl.isNotBlank(),
                             onClick = {
                                 focusManager.clearFocus()
                                 onSave("")

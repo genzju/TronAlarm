@@ -8,9 +8,9 @@ import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -20,15 +20,19 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Alarm
@@ -49,6 +53,7 @@ import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -66,6 +71,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -84,6 +91,7 @@ import io.github.genzju.tronalarm.ZjuRollcallApp
 import io.github.genzju.tronalarm.data.model.AppAnimationMode
 import io.github.genzju.tronalarm.data.model.AppConfig
 import io.github.genzju.tronalarm.data.model.AppThemeMode
+import io.github.genzju.tronalarm.data.model.GuardStatistics
 import io.github.genzju.tronalarm.data.model.NetworkConnectivityReport
 import io.github.genzju.tronalarm.data.model.NetworkProbeStatus
 import io.github.genzju.tronalarm.data.model.SignHistoryEntry
@@ -116,8 +124,24 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.util.Locale
+
+private enum class GuardHistoryFilter(val label: String) {
+    ALL("全部"),
+    AUTO("自动"),
+    MANUAL("手动"),
+    ABNORMAL("异常")
+}
+
+private enum class GuardStatPeriod(val label: String) {
+    DAY("今日"),
+    MONTH("本月"),
+    YEAR("今年"),
+    TOTAL("总计")
+}
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -125,9 +149,9 @@ internal fun AlarmSettingsTab(
     app: ZjuRollcallApp,
     config: AppConfig,
     entries: List<SignHistoryEntry>,
+    guardStats: GuardStatistics,
     availableUpdate: GithubReleaseInfo? = null,
     onOpenUpdateDialog: (GithubReleaseInfo) -> Unit = {},
-    onClearHistory: () -> Unit,
     onShowMessage: (String) -> Unit
 ) {
     val context = LocalContext.current
@@ -172,6 +196,17 @@ internal fun AlarmSettingsTab(
     var drillExpanded by remember { mutableStateOf(false) }
     var drillDelaySeconds by remember { mutableIntStateOf(AppConfig.DEFAULT_DRILL_DELAY_SECONDS) }
     val drillCountdown by app.alarmController.testAlarmCountdownFlow.collectAsState()
+    var historyFilter by remember { mutableStateOf(GuardHistoryFilter.ALL) }
+    var showGuardStatsDialog by remember { mutableStateOf(false) }
+
+    val filteredEntries = remember(entries, historyFilter) {
+        when (historyFilter) {
+            GuardHistoryFilter.ALL -> entries
+            GuardHistoryFilter.AUTO -> entries.filter { it.autoTriggered }
+            GuardHistoryFilter.MANUAL -> entries.filter { !it.autoTriggered }
+            GuardHistoryFilter.ABNORMAL -> entries.filter { !it.success }
+        }
+    }
 
     suspend fun refreshCacheStats() {
         cacheStats = withContext(Dispatchers.IO) {
@@ -240,13 +275,27 @@ internal fun AlarmSettingsTab(
                 onShowMessage("已重置高德地图隐私授权，下次打开地图选点时将重新征求同意")
             },
             onOpenUrl = { url ->
-                runCatching {
-                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-                }.onFailure { err ->
+                InAppWebViewerActivity.openPreferred(
+                    context = context,
+                    url = url,
+                    title = "高德隐私权政策"
+                ).onFailure { err ->
                     onShowMessage("无法打开链接：${err.message}")
                 }
             },
             onDismiss = { showAboutPrivacyDialog = false }
+        )
+    }
+
+    if (showGuardStatsDialog) {
+        GuardStatisticsDialog(
+            stats = guardStats,
+            hasHistoryEntries = entries.isNotEmpty(),
+            onResetStats = {
+                app.prefsStore.resetGuardStatisticsAndHistory()
+                onShowMessage("已清零守护统计并清空守护记录")
+            },
+            onDismiss = { showGuardStatsDialog = false }
         )
     }
 
@@ -1058,7 +1107,7 @@ internal fun AlarmSettingsTab(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
                                     Text(
-                                        text = "检查更新",
+                                        text = "版本更新",
                                         style = MaterialTheme.typography.titleSmall,
                                         fontWeight = FontWeight.Bold
                                     )
@@ -1193,7 +1242,7 @@ internal fun AlarmSettingsTab(
                                     fontWeight = FontWeight.Bold
                                 )
                                 Text(
-                                    text = "TronAlarm v${BuildConfig.VERSION_NAME} · 免责声明、隐私与许可",
+                                    text = "免责声明、隐私与许可",
                                     fontSize = 11.sp,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
@@ -1210,7 +1259,7 @@ internal fun AlarmSettingsTab(
                                     modifier = Modifier.size(15.dp)
                                 )
                                 Spacer(modifier = Modifier.width(4.dp))
-                                Text("查看", fontSize = 12.sp, maxLines = 1)
+                                Text("查看详情", fontSize = 12.sp, maxLines = 1)
                             }
                         }
                     }
@@ -1218,7 +1267,7 @@ internal fun AlarmSettingsTab(
         }
         }
 
-        // 4. 合并原「签到记录」页内容 + 导出日志功能（补充8）
+        // 4. 守护记录 + 统计信息 + 导出日志 + 四档筛选（全部 / 自动 / 手动 / 异常）
         item(key = "history_header") {
         Row(
             modifier = Modifier
@@ -1233,22 +1282,38 @@ internal fun AlarmSettingsTab(
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 Text(
-                    text = "签到与闹钟记录",
+                    text = "守护记录",
                     style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
-                AnimatedInlineButtonState(stateKey = "(${entries.size})") { cntLabel ->
+                val countLabel = if (historyFilter == GuardHistoryFilter.ALL) {
+                    "(${entries.size})"
+                } else {
+                    "(${filteredEntries.size}/${entries.size})"
+                }
+                AnimatedInlineButtonState(stateKey = countLabel) { cntLabel ->
                     Text(
                         text = cntLabel,
                         style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1
                     )
                 }
             }
             Row(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                AppTonalButton(
+                    onClick = { showGuardStatsDialog = true },
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                    modifier = Modifier.widthIn(min = 86.dp)
+                ) {
+                    Text("统计信息", fontSize = 12.sp, maxLines = 1)
+                }
+
                 AppTonalButton(
                     enabled = !exportBusy && !exportSuccessCooldown,
                     onClick = {
@@ -1280,7 +1345,8 @@ internal fun AlarmSettingsTab(
                             )
                         }
                     },
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                    modifier = Modifier.widthIn(min = 86.dp)
                 ) {
                     val exportBtnKey = when {
                         exportBusy -> "BUSY"
@@ -1293,40 +1359,47 @@ internal fun AlarmSettingsTab(
                                 "BUSY" -> {
                                     CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(14.dp))
                                     Spacer(modifier = Modifier.width(4.dp))
-                                    Text("生成中...", fontSize = 12.sp)
+                                    Text("生成中...", fontSize = 12.sp, maxLines = 1)
                                 }
                                 "DONE" -> {
                                     Icon(Icons.Default.CheckCircle, contentDescription = null, modifier = Modifier.size(15.dp))
                                     Spacer(modifier = Modifier.width(4.dp))
-                                    Text("导出成功", fontSize = 12.sp)
+                                    Text("导出成功", fontSize = 12.sp, maxLines = 1)
                                 }
                                 else -> {
-                                    Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text("导出日志", fontSize = 12.sp)
+                                    Text("导出日志", fontSize = 12.sp, maxLines = 1)
                                 }
                             }
                         }
-                    }
-                }
-
-                AnimatedVisibility(
-                    visible = entries.isNotEmpty(),
-                    enter = AppMotion.overlayEnter(histAnimMode),
-                    exit = AppMotion.overlayExit(histAnimMode)
-                ) {
-                    AppTextButton(
-                        onClick = onClearHistory,
-                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp)
-                    ) {
-                        Text("清空记录", color = status.danger.fg, fontSize = 12.sp)
                     }
                 }
             }
         }
         }
 
-        if (entries.isEmpty()) {
+        if (entries.isNotEmpty()) {
+            item(key = "history_filter_bar") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .animateItemPlacement(AppMotion.intOffsetSpec(histAnimMode)),
+                    horizontalArrangement = Arrangement.spacedBy(AppSpacing.CompactGap)
+                ) {
+                    GuardHistoryFilter.entries.forEach { option ->
+                        AppSelectChip(
+                            label = option.label,
+                            selected = historyFilter == option,
+                            fontSize = 12.sp,
+                            verticalPadding = 6.dp,
+                            onClick = { historyFilter = option },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
+        }
+
+        if (filteredEntries.isEmpty()) {
             item(key = "history_empty") {
                 AppCard(
                     contentPadding = AppSpacing.EmptyCardPadding,
@@ -1346,7 +1419,11 @@ internal fun AlarmSettingsTab(
                             modifier = Modifier.size(32.dp)
                         )
                         Text(
-                            text = "暂无签到或闹钟触发记录",
+                            text = if (entries.isEmpty()) {
+                                "暂无守护记录"
+                            } else {
+                                "「${historyFilter.label}」分类下暂无记录"
+                            },
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.Center
@@ -1355,7 +1432,7 @@ internal fun AlarmSettingsTab(
                 }
             }
         } else {
-            items(entries, key = { it.id }) { item ->
+            items(filteredEntries, key = { it.id }) { item ->
                 AppCard(
                     contentPadding = AppSpacing.CompactCardPadding,
                     modifier = Modifier.animateItemPlacement(AppMotion.intOffsetSpec(histAnimMode))
@@ -1397,6 +1474,382 @@ internal fun AlarmSettingsTab(
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun GuardStatisticsDialog(
+    stats: GuardStatistics,
+    hasHistoryEntries: Boolean,
+    onResetStats: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val status = appStatusColors()
+    val today = remember { LocalDate.now() }
+    var selectedPeriod by remember { mutableStateOf(GuardStatPeriod.DAY) }
+    var confirmReset by remember { mutableStateOf(false) }
+    var resetCountdownSec by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(confirmReset) {
+        if (confirmReset) {
+            for (sec in 3 downTo 1) {
+                resetCountdownSec = sec
+                delay(1_000L)
+            }
+            resetCountdownSec = 0
+        } else {
+            resetCountdownSec = 0
+        }
+    }
+
+    val dayBucket = remember(stats, today) { stats.todayBucket(today) }
+    val monthBucket = remember(stats, today) { stats.monthBucket(today) }
+    val yearBucket = remember(stats, today) { stats.yearBucket(today) }
+    val totalBucket = remember(stats) { stats.totalBucket() }
+    val recent7 = remember(stats, today) { stats.recentDailySeries(days = 7, today = today) }
+    val canResetAny = totalBucket.polls > 0L || totalBucket.totalSigns > 0L || hasHistoryEntries
+
+    val activeBucket = when (selectedPeriod) {
+        GuardStatPeriod.DAY -> dayBucket
+        GuardStatPeriod.MONTH -> monthBucket
+        GuardStatPeriod.YEAR -> yearBucket
+        GuardStatPeriod.TOTAL -> totalBucket
+    }
+
+    fun formatRate(pct: Double, hasData: Boolean): String =
+        if (!hasData) "--" else String.format(Locale.US, "%.1f%%", pct)
+
+    AppModalDialog(
+        title = "守护统计信息",
+        onDismiss = onDismiss,
+        actions = {
+            if (confirmReset && canResetAny) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "清零统计将同步清空全部守护记录，且不可撤销",
+                        fontSize = 11.5.sp,
+                        color = status.danger.fg,
+                        fontWeight = FontWeight.Medium
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        AppOutlinedButton(
+                            onClick = { confirmReset = false },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(36.dp)
+                        ) {
+                            Text("取消", fontSize = 12.sp)
+                        }
+                        AppButton(
+                            enabled = resetCountdownSec == 0,
+                            onClick = {
+                                confirmReset = false
+                                onResetStats()
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = AlarmCrimson,
+                                contentColor = Color.White
+                            ),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(36.dp)
+                        ) {
+                            Text(
+                                text = if (resetCountdownSec > 0) "确认清零 (${resetCountdownSec}s)" else "确认清零",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = if (stats.firstRecordedDateIso.isNotBlank()) {
+                            "统计自 ${stats.firstRecordedDateIso}"
+                        } else {
+                            "尚无统计记录"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (canResetAny) {
+                        AppOutlinedButton(
+                            onClick = {
+                                resetCountdownSec = 3
+                                confirmReset = true
+                            },
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                            modifier = Modifier.height(32.dp)
+                        ) {
+                            Text("清零统计", fontSize = 12.sp, color = status.danger.fg)
+                        }
+                    }
+                }
+            }
+        }
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(AppSpacing.CollapsibleContentTop)
+        ) {
+            // 周期切换栏：今日 / 本月 / 今年 / 总计
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(AppSpacing.CompactGap)
+            ) {
+                GuardStatPeriod.entries.forEach { period ->
+                    AppSelectChip(
+                        label = period.label,
+                        selected = selectedPeriod == period,
+                        fontSize = 12.sp,
+                        verticalPadding = 6.dp,
+                        onClick = { selectedPeriod = period },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+
+            // 选中周期的核心双卡（轮询次数 + 签到结果）
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(AppSpacing.ItemGap)
+            ) {
+                StatHeroCard(
+                    title = "${selectedPeriod.label}轮询",
+                    primaryValue = "${activeBucket.polls}",
+                    unitText = "次",
+                    successCount = activeBucket.pollSuccess,
+                    failureCount = activeBucket.pollFailure,
+                    rateLabel = "成功率 ${formatRate(activeBucket.pollSuccessRatePct, activeBucket.polls > 0L)}",
+                    successFraction = if (activeBucket.polls > 0L) {
+                        (activeBucket.pollSuccess.toFloat() / activeBucket.polls.toFloat()).coerceIn(0f, 1f)
+                    } else {
+                        0f
+                    },
+                    modifier = Modifier.weight(1f)
+                )
+                StatHeroCard(
+                    title = "${selectedPeriod.label}签到",
+                    primaryValue = "${activeBucket.totalSigns}",
+                    unitText = "次",
+                    successCount = activeBucket.signSuccess,
+                    failureCount = activeBucket.signFailure,
+                    rateLabel = "成功率 ${formatRate(activeBucket.signSuccessRatePct, activeBucket.totalSigns > 0L)}",
+                    successFraction = if (activeBucket.totalSigns > 0L) {
+                        (activeBucket.signSuccess.toFloat() / activeBucket.totalSigns.toFloat()).coerceIn(0f, 1f)
+                    } else {
+                        0f
+                    },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            // 近 7 日轮询趋势迷你柱状图（绿色成功 + 红色失败堆叠）
+            Surface(
+                shape = AppShapes.SubCard,
+                color = appSubCardColor(),
+                border = BorderStroke(1.dp, appSubtleBorderColor()),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(AppSpacing.SubCardPadding),
+                    verticalArrangement = Arrangement.spacedBy(AppSpacing.CompactGap)
+                ) {
+                    val maxPolls = (recent7.maxOfOrNull { it.second.polls } ?: 0L).coerceAtLeast(1L)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "近 7 日轮询趋势",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "峰值 ${recent7.maxOfOrNull { it.second.polls } ?: 0L} 次/日",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    val okColor = status.success.dot
+                    val failColor = status.danger.dot
+                    val emptyBarColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                    Canvas(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(68.dp)
+                    ) {
+                        val count = recent7.size.coerceAtLeast(1)
+                        val slotW = size.width / count
+                        val barW = (slotW * 0.48f).coerceIn(10f, 32f)
+                        val corner = CornerRadius(6f, 6f)
+                        val minBarH = 4.dp.toPx()
+
+                        recent7.forEachIndexed { index, (_, bucket) ->
+                            val x = slotW * index + (slotW - barW) * 0.5f
+                            if (bucket.polls <= 0L) {
+                                drawRoundRect(
+                                    color = emptyBarColor,
+                                    topLeft = Offset(x, size.height - minBarH),
+                                    size = Size(barW, minBarH),
+                                    cornerRadius = corner
+                                )
+                            } else {
+                                val totalH = ((bucket.polls.toFloat() / maxPolls.toFloat()) * size.height)
+                                    .coerceAtLeast(minBarH)
+                                val topY = size.height - totalH
+                                val failH = if (bucket.pollFailure > 0L) {
+                                    (totalH * (bucket.pollFailure.toFloat() / bucket.polls.toFloat()))
+                                        .coerceAtLeast(3.dp.toPx())
+                                        .coerceAtMost(totalH)
+                                } else {
+                                    0f
+                                }
+                                val okH = (totalH - failH).coerceAtLeast(0f)
+                                if (okH > 0f) {
+                                    drawRoundRect(
+                                        color = okColor,
+                                        topLeft = Offset(x, topY + failH),
+                                        size = Size(barW, okH),
+                                        cornerRadius = corner
+                                    )
+                                }
+                                if (failH > 0f) {
+                                    drawRoundRect(
+                                        color = failColor,
+                                        topLeft = Offset(x, topY),
+                                        size = Size(barW, failH),
+                                        cornerRadius = corner
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Row(modifier = Modifier.fillMaxWidth()) {
+                        recent7.forEachIndexed { idx, (d, _) ->
+                            Text(
+                                text = if (idx == recent7.lastIndex) "今日" else "${d.monthValue}/${d.dayOfMonth}",
+                                fontSize = 10.sp,
+                                color = if (idx == recent7.lastIndex) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                fontWeight = if (idx == recent7.lastIndex) FontWeight.Bold else FontWeight.Normal,
+                                textAlign = TextAlign.Center,
+                                maxLines = 1,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StatHeroCard(
+    title: String,
+    primaryValue: String,
+    unitText: String,
+    successCount: Long,
+    failureCount: Long,
+    rateLabel: String,
+    successFraction: Float,
+    modifier: Modifier = Modifier
+) {
+    val status = appStatusColors()
+    Surface(
+        shape = AppShapes.SubCard,
+        color = appSubCardColor(),
+        border = BorderStroke(1.dp, appSubtleBorderColor()),
+        modifier = modifier
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(AppSpacing.SubCardPadding),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Text(
+                text = title,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Row(
+                verticalAlignment = Alignment.Bottom,
+                horizontalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Text(
+                    text = primaryValue,
+                    fontSize = 22.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = unitText,
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(bottom = 3.dp)
+                )
+            }
+            Text(
+                text = "成功 $successCount · 失败 $failureCount",
+                fontSize = 11.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(5.dp)
+                    .clip(CircleShape)
+                    .background(
+                        if (successCount + failureCount > 0L) status.danger.bg else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                    )
+            ) {
+                if (successFraction > 0f) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(successFraction)
+                            .fillMaxHeight()
+                            .clip(CircleShape)
+                            .background(status.success.dot)
+                    )
+                }
+            }
+            Text(
+                text = rateLabel,
+                fontSize = 10.5.sp,
+                color = if (failureCount > 0L) status.warning.fg else status.success.fg,
+                fontWeight = FontWeight.Medium
+            )
         }
     }
 }

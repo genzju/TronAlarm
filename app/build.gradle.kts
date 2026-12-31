@@ -33,8 +33,8 @@ android {
         applicationId = "io.github.genzju.tronalarm"
         minSdk = 26
         targetSdk = 37
-        versionCode = 2
-        versionName = "1.1.0"
+        versionCode = 3
+        versionName = "1.1.1"
 
         manifestPlaceholders["AMAP_API_KEY"] = amapApiKey
         buildConfigField("boolean", "HAS_AMAP_API_KEY", "${amapApiKey.isNotEmpty()}")

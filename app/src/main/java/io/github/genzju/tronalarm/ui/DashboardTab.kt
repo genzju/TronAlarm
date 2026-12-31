@@ -3,7 +3,6 @@ package io.github.genzju.tronalarm.ui
 import android.Manifest
 import android.app.Activity
 import android.content.Intent
-import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -12,8 +11,13 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
+import androidx.compose.foundation.interaction.DragInteraction
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -30,6 +34,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -64,6 +70,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -72,6 +79,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -80,13 +88,17 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -108,6 +120,7 @@ import io.github.genzju.tronalarm.data.model.AutoSignWaitMode
 import io.github.genzju.tronalarm.data.model.CourseScheduleSlot
 import io.github.genzju.tronalarm.data.model.CustomPollingWindow
 import io.github.genzju.tronalarm.data.model.ExamTask
+import io.github.genzju.tronalarm.data.model.GuardStatistics
 import io.github.genzju.tronalarm.data.model.PollingScheduleMode
 import io.github.genzju.tronalarm.data.model.RollcallTask
 import io.github.genzju.tronalarm.data.model.RollcallType
@@ -136,10 +149,12 @@ import io.github.genzju.tronalarm.util.GithubReleaseInfo
 import io.github.genzju.tronalarm.util.HyperOsPermissionHelper
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.util.UUID
+import kotlin.math.abs
 
 @Composable
 internal fun DashboardTab(
@@ -155,6 +170,7 @@ internal fun DashboardTab(
     excludedPollingCourses: Set<String>,
     customPollingWindows: List<CustomPollingWindow>,
     academicCalendar: ZjuAcademicCalendarConfig?,
+    guardStats: GuardStatistics,
     shouldPlayInitialSelfCheckPop: Boolean,
     onInitialSelfCheckPopConsumed: () -> Unit,
     onToggleService: (Boolean) -> Unit,
@@ -497,8 +513,11 @@ internal fun DashboardTab(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
+                    val todayPollCount = remember(guardStats, todayDate) {
+                        guardStats.todayBucket(todayDate).polls
+                    }
                     MetricItem("最近巡检", runtime.lastPollTime)
-                    MetricItem("累计轮询", "${runtime.totalPolls} 次")
+                    MetricItem("今日轮询", "$todayPollCount 次", animateChange = true)
                     MetricItem("自动代签", "${runtime.autoSuccessCount} 次", animateChange = true)
                 }
 
@@ -1640,13 +1659,12 @@ internal fun DashboardTab(
                         ExamTaskCard(
                             exam = exam,
                             onOpenExamPage = {
-                                runCatching {
-                                    val intent = Intent(
-                                        Intent.ACTION_VIEW,
-                                        Uri.parse(exam.examWebUrl(config.baseUrl))
-                                    )
-                                    context.startActivity(intent)
-                                }.onFailure { err ->
+                                InAppWebViewerActivity.openPreferred(
+                                    context = context,
+                                    url = exam.examWebUrl(config.baseUrl),
+                                    title = "课程考试 · ${exam.courseTitle}",
+                                    syncZjuSession = true
+                                ).onFailure { err ->
                                     onShowMessage("无法打开考试页面：${err.message}")
                                 }
                             }
@@ -1762,10 +1780,13 @@ internal fun DashboardTab(
                                 onClickQrImageSign = onPickQrImage,
                                 onClickRadarSign = { onManualRadarSign(task) },
                                 onClickOpenExam = {
-                                    runCatching {
-                                        val url = ExamTask.buildExamWebUrl(config.baseUrl, task.courseId, task.examId)
-                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-                                    }.onFailure { err ->
+                                    val url = ExamTask.buildExamWebUrl(config.baseUrl, task.courseId, task.examId)
+                                    InAppWebViewerActivity.openPreferred(
+                                        context = context,
+                                        url = url,
+                                        title = "课程考试 · ${task.courseTitle}",
+                                        syncZjuSession = true
+                                    ).onFailure { err ->
                                         onShowMessage("无法打开考试页面：${err.message}")
                                     }
                                 }
@@ -2748,6 +2769,229 @@ internal fun NumberManualInputDialog(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun AppleWheelNumberPicker(
+    value: Int,
+    count: Int,
+    step: Int = 1,
+    onValueChange: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val animMode = LocalAppAnimationMode.current
+    val haptic = LocalHapticFeedback.current
+    val safeStep = step.coerceAtLeast(1)
+    val clampedIndex = (value / safeStep).coerceIn(0, count - 1)
+    val currentIndex by rememberUpdatedState(clampedIndex)
+    val currentOnValueChange by rememberUpdatedState(onValueChange)
+
+    val itemHeight = 36.dp
+    val cycles = 400
+    val virtualCount = count * cycles
+    val initialIndex = remember(count) { (cycles / 2) * count + clampedIndex }
+    val listState = rememberLazyListState(initialFirstVisibleItemIndex = initialIndex)
+    val flingBehavior = rememberSnapFlingBehavior(lazyListState = listState)
+
+    val centeredVirtualIndex by remember {
+        derivedStateOf {
+            val info = listState.layoutInfo
+            val visible = info.visibleItemsInfo
+            if (visible.isEmpty()) {
+                listState.firstVisibleItemIndex
+            } else {
+                val center = (info.viewportStartOffset + info.viewportEndOffset) / 2
+                visible.minByOrNull { abs((it.offset + it.size / 2) - center) }?.index
+                    ?: listState.firstVisibleItemIndex
+            }
+        }
+    }
+
+    // 仅由真实手势拖动触发提交，彻底避免快捷预设连续切换取消程序动画时产生误回调竞态
+    var pendingUserDragCommit by remember { mutableStateOf(false) }
+    var settleSyncNonce by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(listState.interactionSource) {
+        listState.interactionSource.interactions.collect { interaction ->
+            if (interaction is DragInteraction.Start) {
+                pendingUserDragCommit = true
+            }
+        }
+    }
+
+    LaunchedEffect(listState) {
+        snapshotFlow { centeredVirtualIndex }
+            .distinctUntilChanged()
+            .collect {
+                if (listState.isScrollInProgress && pendingUserDragCommit) {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                }
+            }
+    }
+
+    LaunchedEffect(listState) {
+        snapshotFlow { listState.isScrollInProgress to centeredVirtualIndex }
+            .distinctUntilChanged()
+            .collect { (scrolling, virtualIdx) ->
+                if (!scrolling && pendingUserDragCommit) {
+                    pendingUserDragCommit = false
+                    val settledIdx = ((virtualIdx % count) + count) % count
+                    if (settledIdx != currentIndex) {
+                        currentOnValueChange(settledIdx * safeStep)
+                    }
+                    settleSyncNonce += 1
+                }
+            }
+    }
+
+    LaunchedEffect(clampedIndex, settleSyncNonce) {
+        if (pendingUserDragCommit) return@LaunchedEffect
+        val curVirtual = centeredVirtualIndex
+        val curMod = ((curVirtual % count) + count) % count
+        if (curMod != clampedIndex) {
+            val diff = ((clampedIndex - curMod + count + count / 2) % count) - count / 2
+            val targetIdx = (curVirtual + diff).coerceIn(count, virtualCount - count - 1)
+            if (animMode == AppAnimationMode.NONE) {
+                listState.scrollToItem(targetIdx)
+            } else {
+                listState.animateScrollToItem(targetIdx)
+            }
+        }
+    }
+
+    LazyColumn(
+        state = listState,
+        flingBehavior = flingBehavior,
+        contentPadding = PaddingValues(vertical = itemHeight),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = modifier.height(itemHeight * 3)
+    ) {
+        items(count = virtualCount, key = { it }) { virtualIndex ->
+            val slotIdx = ((virtualIndex % count) + count) % count
+            val displayVal = slotIdx * safeStep
+            val distanceFromCenter by remember {
+                derivedStateOf {
+                    val info = listState.layoutInfo
+                    val itemInfo = info.visibleItemsInfo.firstOrNull { it.index == virtualIndex }
+                    if (itemInfo == null || itemInfo.size <= 0) {
+                        1f
+                    } else {
+                        val viewportCenter = (info.viewportStartOffset + info.viewportEndOffset) / 2f
+                        val itemCenter = itemInfo.offset + itemInfo.size / 2f
+                        (abs(itemCenter - viewportCenter) / itemInfo.size.toFloat()).coerceIn(0f, 1.5f)
+                    }
+                }
+            }
+            val isCentered = distanceFromCenter < 0.35f
+            val scale = (1f - 0.18f * distanceFromCenter.coerceAtMost(1f)).coerceIn(0.8f, 1f)
+            val alpha = (1f - 0.66f * distanceFromCenter.coerceAtMost(1f)).coerceIn(0.28f, 1f)
+
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(itemHeight)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) {
+                        if (virtualIndex != centeredVirtualIndex) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            pendingUserDragCommit = false
+                            currentOnValueChange(displayVal)
+                        }
+                    }
+            ) {
+                Text(
+                    text = "%02d".format(displayVal),
+                    fontSize = 19.sp,
+                    fontWeight = if (isCentered) FontWeight.Bold else FontWeight.Medium,
+                    style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
+                    color = if (isCentered) {
+                        MaterialTheme.colorScheme.onSurface
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    modifier = Modifier.graphicsLayer {
+                        scaleX = scale
+                        scaleY = scale
+                        this.alpha = alpha
+                    }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AppleTimeWheelCard(
+    title: String,
+    hour: Int,
+    minute: Int,
+    onHourChange: (Int) -> Unit,
+    onMinuteChange: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val highlightBg = MaterialTheme.colorScheme.primary.copy(alpha = 0.11f)
+    val highlightBorder = MaterialTheme.colorScheme.primary.copy(alpha = 0.24f)
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = modifier
+            .clip(AppShapes.SubCard)
+            .background(appSubCardColor())
+            .border(1.dp, appSubtleBorderColor(), AppShapes.SubCard)
+            .padding(horizontal = 8.dp, vertical = 8.dp)
+    ) {
+        Text(
+            text = title,
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.primary
+        )
+        Spacer(modifier = Modifier.height(4.dp))
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(108.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(36.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(highlightBg)
+                    .border(1.dp, highlightBorder, RoundedCornerShape(8.dp))
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                AppleWheelNumberPicker(
+                    value = hour,
+                    count = 24,
+                    step = 1,
+                    onValueChange = onHourChange,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    text = ":",
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.padding(horizontal = 1.dp)
+                )
+                AppleWheelNumberPicker(
+                    value = minute,
+                    count = 12,
+                    step = CustomPollingWindow.WHEEL_MINUTE_STEP,
+                    onValueChange = onMinuteChange,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+    }
+}
+
 @Composable
 private fun CustomPollingWindowDialog(
     initial: CustomPollingWindow?,
@@ -2769,29 +3013,50 @@ private fun CustomPollingWindowDialog(
     var oneTimeDateText by remember(initial?.id) {
         mutableStateOf(initial?.oneTimeDateIso?.ifBlank { today.toString() } ?: today.toString())
     }
-    var startHourText by remember(initial?.id) {
-        mutableStateOf("%02d".format((initial?.startMinuteOfDay ?: 18 * 60 + 50) / 60))
+    val initialRange = remember(initial?.id) {
+        CustomPollingWindow.adjustTimeRangeOnStartChanged(
+            newStartMinute = initial?.startMinuteOfDay ?: (18 * 60 + 50),
+            currentEndMinute = initial?.endMinuteOfDay ?: (21 * 60 + 15)
+        )
     }
-    var startMinText by remember(initial?.id) {
-        mutableStateOf("%02d".format((initial?.startMinuteOfDay ?: 18 * 60 + 50) % 60))
-    }
-    var endHourText by remember(initial?.id) {
-        mutableStateOf("%02d".format((initial?.endMinuteOfDay ?: 21 * 60 + 15) / 60))
-    }
-    var endMinText by remember(initial?.id) {
-        mutableStateOf("%02d".format((initial?.endMinuteOfDay ?: 21 * 60 + 15) % 60))
-    }
+    var startMinute by remember(initial?.id) { mutableIntStateOf(initialRange.first) }
+    var endMinute by remember(initial?.id) { mutableIntStateOf(initialRange.second) }
     var followCalendar by remember(initial?.id) {
-        mutableStateOf(initial?.followCalendarAdjustment ?: !isOneTime)
+        mutableStateOf(initial?.takeIf { !it.isOneTime }?.followCalendarAdjustment ?: true)
     }
     var errorMsg by remember { mutableStateOf<String?>(null) }
 
+    fun updateStart(nextStartMin: Int) {
+        val (s, e) = CustomPollingWindow.adjustTimeRangeOnStartChanged(
+            newStartMinute = nextStartMin,
+            currentEndMinute = endMinute
+        )
+        startMinute = s
+        endMinute = e
+    }
+
+    fun updateEnd(nextEndMin: Int) {
+        val (s, e) = CustomPollingWindow.adjustTimeRangeOnEndChanged(
+            currentStartMinute = startMinute,
+            newEndMinute = nextEndMin
+        )
+        startMinute = s
+        endMinute = e
+    }
+
     fun applyQuickRange(startMin: Int, endMin: Int) {
-        startHourText = "%02d".format(startMin / 60)
-        startMinText = "%02d".format(startMin % 60)
-        endHourText = "%02d".format(endMin / 60)
-        endMinText = "%02d".format(endMin % 60)
-        errorMsg = null
+        val (s, e) = CustomPollingWindow.adjustTimeRangeOnStartChanged(startMin, endMin)
+        startMinute = s
+        endMinute = e
+    }
+
+    val durationMin = (endMinute - startMinute).coerceAtLeast(1)
+    val durationLabel = if (durationMin >= 60) {
+        val h = durationMin / 60
+        val m = durationMin % 60
+        if (m == 0) "${h}小时" else "${h}小时${m}分"
+    } else {
+        "${durationMin}分钟"
     }
 
     val status = appStatusColors()
@@ -2799,27 +3064,8 @@ private fun CustomPollingWindowDialog(
         title = if (initial == null) "新增自定义轮询时段" else "编辑自定义轮询时段",
         onDismiss = onDismiss,
         actions = {
-            AppTextButton(onClick = onDismiss) {
-                Text("取消")
-            }
             AppButton(
                 onClick = {
-                    val sh = startHourText.toIntOrNull()
-                    val sm = startMinText.toIntOrNull()
-                    val eh = endHourText.toIntOrNull()
-                    val em = endMinText.toIntOrNull()
-                    if (sh == null || sm == null || eh == null || em == null ||
-                        sh !in 0..23 || sm !in 0..59 || eh !in 0..23 || em !in 0..59
-                    ) {
-                        errorMsg = "请填写合法的 24 小时制起止时间（00:00 - 23:59）"
-                        return@AppButton
-                    }
-                    val startTotal = sh * 60 + sm
-                    val endTotal = eh * 60 + em
-                    if (endTotal <= startTotal) {
-                        errorMsg = "结束时间需晚于开始时间"
-                        return@AppButton
-                    }
                     val parsedDate = if (isOneTime) {
                         runCatching { LocalDate.parse(oneTimeDateText.trim()) }.getOrNull()
                     } else {
@@ -2837,17 +3083,13 @@ private fun CustomPollingWindowDialog(
                         id = initial?.id ?: "cw_${UUID.randomUUID().toString().take(8)}",
                         label = labelInput.trim(),
                         daysOfWeek = if (isOneTime) emptyList() else selectedDays.sorted(),
-                        startMinuteOfDay = startTotal,
-                        endMinuteOfDay = endTotal,
-                        followCalendarAdjustment = followCalendar,
+                        startMinuteOfDay = startMinute,
+                        endMinuteOfDay = endMinute,
+                        followCalendarAdjustment = if (isOneTime) false else followCalendar,
                         isOneTime = isOneTime,
                         oneTimeDateIso = parsedDate?.toString().orEmpty(),
                         enabled = initial?.enabled ?: true
-                    ).sanitized()
-                    if (result == null) {
-                        errorMsg = "时段配置无效，请检查输入"
-                        return@AppButton
-                    }
+                    ).sanitized() ?: return@AppButton
                     onConfirm(result)
                 }
             ) {
@@ -2890,7 +3132,6 @@ private fun CustomPollingWindowDialog(
                     selected = isOneTime,
                     onClick = {
                         isOneTime = true
-                        followCalendar = false
                         errorMsg = null
                     },
                     modifier = Modifier.weight(1f)
@@ -2958,26 +3199,50 @@ private fun CustomPollingWindowDialog(
                 )
             }
 
-            Text(
-                text = "轮询起止时间（24 小时制）",
-                fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            val pollStartMin = (startMinute - ZjuBellSchedule.DEFAULT_BUFFER_MINUTES).coerceAtLeast(0)
+            val pollEndMin = (endMinute + ZjuBellSchedule.DEFAULT_BUFFER_MINUTES)
+                .coerceAtMost(CustomPollingWindow.MAX_END_MINUTE)
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "起止时间",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = "${ZjuBellSchedule.formatMinuteOfDay(startMinute)} ~ ${ZjuBellSchedule.formatMinuteOfDay(endMinute)}（$durationLabel）",
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+                Text(
+                    text = "实际巡检 ${ZjuBellSchedule.formatMinuteOfDay(pollStartMin)} ~ ${ZjuBellSchedule.formatMinuteOfDay(pollEndMin)}（前后各 ±5 分钟）",
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 listOf(
-                    "早八" to (8 * 60 to 9 * 60 + 35),
-                    "上午" to (10 * 60 to 12 * 60 + 25),
-                    "下午" to (13 * 60 + 25 to 15 * 60 + 50),
+                    "上午①" to (8 * 60 to 9 * 60 + 35),
+                    "上午②" to (10 * 60 to 12 * 60 + 25),
+                    "下午①" to (13 * 60 + 25 to 15 * 60 + 50),
+                    "下午②" to (16 * 60 + 15 to 17 * 60 + 50),
                     "晚课" to (18 * 60 + 50 to 21 * 60 + 15)
                 ).forEach { (title, range) ->
                     AppSelectChip(
                         label = title,
-                        selected = false,
-                        fontSize = 11.sp,
+                        selected = startMinute == range.first && endMinute == range.second,
+                        fontSize = 10.5.sp,
+                        horizontalPadding = 2.dp,
                         verticalPadding = 5.dp,
                         onClick = { applyQuickRange(range.first, range.second) },
                         modifier = Modifier.weight(1f)
@@ -2986,53 +3251,35 @@ private fun CustomPollingWindowDialog(
             }
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                OutlinedTextField(
-                    value = startHourText,
-                    onValueChange = { startHourText = it.filter(Char::isDigit).take(2); errorMsg = null },
-                    label = { Text("始时", fontSize = 11.sp) },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    modifier = Modifier.weight(1f).trackImeFocusGain()
+                AppleTimeWheelCard(
+                    title = "开始时间",
+                    hour = startMinute / 60,
+                    minute = startMinute % 60,
+                    onHourChange = { h -> updateStart(h * 60 + (startMinute % 60)) },
+                    onMinuteChange = { m -> updateStart((startMinute / 60) * 60 + m) },
+                    modifier = Modifier.weight(1f)
                 )
-                Text(":", fontWeight = FontWeight.Bold)
-                OutlinedTextField(
-                    value = startMinText,
-                    onValueChange = { startMinText = it.filter(Char::isDigit).take(2); errorMsg = null },
-                    label = { Text("始分", fontSize = 11.sp) },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    modifier = Modifier.weight(1f).trackImeFocusGain()
-                )
-                Text("~", fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 2.dp))
-                OutlinedTextField(
-                    value = endHourText,
-                    onValueChange = { endHourText = it.filter(Char::isDigit).take(2); errorMsg = null },
-                    label = { Text("终时", fontSize = 11.sp) },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    modifier = Modifier.weight(1f).trackImeFocusGain()
-                )
-                Text(":", fontWeight = FontWeight.Bold)
-                OutlinedTextField(
-                    value = endMinText,
-                    onValueChange = { endMinText = it.filter(Char::isDigit).take(2); errorMsg = null },
-                    label = { Text("终分", fontSize = 11.sp) },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    modifier = Modifier.weight(1f).trackImeFocusGain()
+                AppleTimeWheelCard(
+                    title = "结束时间",
+                    hour = endMinute / 60,
+                    minute = endMinute % 60,
+                    onHourChange = { h -> updateEnd(h * 60 + (endMinute % 60)) },
+                    onMinuteChange = { m -> updateEnd((endMinute / 60) * 60 + m) },
+                    modifier = Modifier.weight(1f)
                 )
             }
 
-            SettingSwitchRow(
-                title = "参与校历调休",
-                subtitle = "遇校历放假自动跳过，遇调休对调跟随目标日",
-                checked = followCalendar,
-                verticalPadding = AppSpacing.SwitchRowSingleLineVertical,
-                onCheckedChange = { followCalendar = it }
-            )
+            ExpandableSection(expanded = !isOneTime) {
+                SettingSwitchRow(
+                    title = "参与校历调休",
+                    subtitle = "遇校历放假自动跳过，遇调休对调跟随目标日",
+                    checked = followCalendar,
+                    verticalPadding = AppSpacing.SwitchRowSingleLineVertical,
+                    onCheckedChange = { followCalendar = it }
+                )
+            }
 
             errorMsg?.let { err ->
                 Text(

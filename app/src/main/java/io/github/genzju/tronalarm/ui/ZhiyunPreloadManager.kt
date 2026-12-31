@@ -30,7 +30,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import org.json.JSONObject
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.resume
 
@@ -544,7 +543,7 @@ class ZhiyunPreloadManager(
 
                 override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                     super.onPageStarted(view, url, favicon)
-                    view?.evaluateJavascript(BLOCK_WEB_SENSORS_JS, null)
+                    view?.evaluateJavascript(BrowserUserAgentHelper.BLOCK_WEB_SENSORS_JS, null)
                     if (entry.isDesktopMode) {
                         view?.evaluateJavascript(BrowserUserAgentHelper.DESKTOP_MODE_PATCH_JS, null)
                     }
@@ -572,7 +571,7 @@ class ZhiyunPreloadManager(
                     entry.canGoBack = view?.canGoBack() == true
                     entry.onUrlChanged?.invoke(u)
                     entry.onCanGoBackChanged?.invoke(entry.canGoBack)
-                    view?.evaluateJavascript(BLOCK_WEB_SENSORS_JS, null)
+                    view?.evaluateJavascript(BrowserUserAgentHelper.BLOCK_WEB_SENSORS_JS, null)
                     if (entry.isDesktopMode) {
                         view?.evaluateJavascript(BrowserUserAgentHelper.DESKTOP_MODE_PATCH_JS, null)
                     }
@@ -587,7 +586,7 @@ class ZhiyunPreloadManager(
                         session.password.isNotEmpty()
                     ) {
                         autoLoginSubmitted = true
-                        val js = buildAutoCasLoginJs(session.studentId, session.password)
+                        val js = BrowserUserAgentHelper.buildAutoCasLoginJs(session.studentId, session.password)
                         view?.evaluateJavascript(js, null)
                         return
                     }
@@ -644,42 +643,6 @@ class ZhiyunPreloadManager(
             }
         }
 
-        private fun buildAutoCasLoginJs(studentId: String, password: String): String {
-            val sidLit = JSONObject.quote(studentId)
-            val pwdLit = JSONObject.quote(password)
-            return """
-                (function() {
-                    if (window.__tronZhiyunAutoLoginRan) return;
-                    window.__tronZhiyunAutoLoginRan = true;
-                    var attempts = 0;
-                    function trySubmit() {
-                        attempts++;
-                        var cap = document.getElementById('authcode');
-                        if (cap && cap.offsetParent !== null) return;
-                        var u = document.getElementById('username') || document.querySelector('input[name="username"]');
-                        var p = document.getElementById('password') || document.querySelector('input[name="password"]');
-                        var btn = document.getElementById('dl') || document.querySelector('button[type="submit"], input[type="submit"]');
-                        var scriptsReady = (document.readyState === 'complete') &&
-                            (typeof window.RSAUtils !== 'undefined' || attempts >= 6);
-                        if (u && p && btn && scriptsReady) {
-                            u.value = $sidLit;
-                            p.value = $pwdLit;
-                            u.dispatchEvent(new Event('input', { bubbles: true }));
-                            u.dispatchEvent(new Event('change', { bubbles: true }));
-                            p.dispatchEvent(new Event('input', { bubbles: true }));
-                            p.dispatchEvent(new Event('change', { bubbles: true }));
-                            setTimeout(function() { btn.click(); }, 250);
-                            return;
-                        }
-                        if (attempts < 15) {
-                            setTimeout(trySubmit, 200);
-                        }
-                    }
-                    trySubmit();
-                })();
-            """.trimIndent()
-        }
-
         private val PRELOAD_MUTE_JS = """
             (function() {
                 window.__tronZhiyunPreloadMuted = true;
@@ -713,28 +676,6 @@ class ZhiyunPreloadManager(
                 var els = document.querySelectorAll('video, audio');
                 for (var i = 0; i < els.length; i++) {
                     try { els[i].muted = false; els[i].volume = 1.0; } catch (e) {}
-                }
-            })();
-        """.trimIndent()
-
-        private val BLOCK_WEB_SENSORS_JS = """
-            (function() {
-                if (window.__zjuSensorBlocked) return;
-                window.__zjuSensorBlocked = true;
-                var blockedEvents = {
-                    'deviceorientation': true,
-                    'deviceorientationabsolute': true,
-                    'devicemotion': true,
-                    'compassneedscalibration': true
-                };
-                var origAdd = EventTarget.prototype.addEventListener;
-                EventTarget.prototype.addEventListener = function(type, listener, options) {
-                    if (type && blockedEvents[String(type).toLowerCase()]) return;
-                    return origAdd.call(this, type, listener, options);
-                };
-                var sensorClasses = ['Gyroscope', 'Accelerometer', 'LinearAccelerationSensor', 'GravitySensor', 'AbsoluteOrientationSensor', 'RelativeOrientationSensor'];
-                for (var i = 0; i < sensorClasses.length; i++) {
-                    try { window[sensorClasses[i]] = undefined; } catch (e) {}
                 }
             })();
         """.trimIndent()

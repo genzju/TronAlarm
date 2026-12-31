@@ -80,6 +80,13 @@
             android:exported="false"
             android:windowSoftInputMode="adjustResize" />
 
+        <!-- 应用内通用内置网页浏览器（支持学在浙大课程考试页同步会话及高德隐私政策等说明页，支持横竖屏无重载切换，零额外权限） -->
+        <activity
+            android:name=".ui.InAppWebViewerActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize" />
+
         <!-- 锁屏全屏紧急闹钟面板（锁屏显示为强提醒核心必要能力） -->
         <activity
             android:name=".ui.AlarmActivity"
@@ -127,6 +134,18 @@
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Continuous classroom rollcall and exam monitoring with timely alarm alerts for courses.zju.edu.cn" />
+        </service>
+
+        <!-- 系统下拉状态栏一键启停「签到守护」快捷磁贴（零新增权限） -->
+        <service
+            android:name=".service.GuardQuickSettingsTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_notification_alarm"
+            android:label="@string/qs_tile_guard_label"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
         </service>
 
         <!-- 闹钟响铃控制广播接收器 -->

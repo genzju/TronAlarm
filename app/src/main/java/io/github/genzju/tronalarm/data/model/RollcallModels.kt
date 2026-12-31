@@ -739,6 +739,12 @@ data class CustomPollingWindow(
     val timeRangeText: String
         get() = "${ZjuBellSchedule.formatMinuteOfDay(startMinuteOfDay)}-${ZjuBellSchedule.formatMinuteOfDay(endMinuteOfDay)}"
 
+    fun pollWindowRangeText(bufferMinutes: Int = ZjuBellSchedule.DEFAULT_BUFFER_MINUTES): String {
+        val s = (startMinuteOfDay - bufferMinutes).coerceAtLeast(MIN_START_MINUTE)
+        val e = (endMinuteOfDay + bufferMinutes).coerceAtMost(MAX_END_MINUTE)
+        return "${ZjuBellSchedule.formatMinuteOfDay(s)}-${ZjuBellSchedule.formatMinuteOfDay(e)}"
+    }
+
     @Suppress("USELESS_ELVIS")
     fun parsedOneTimeDate(): LocalDate? {
         val s = (oneTimeDateIso ?: "").trim()
@@ -748,17 +754,14 @@ data class CustomPollingWindow(
 
     fun effectiveOneTimeDate(calendar: ZjuAcademicCalendarConfig? = null): LocalDate? {
         if (!isOneTime) return null
-        val raw = parsedOneTimeDate() ?: return null
-        return if (followCalendarAdjustment && calendar != null) {
-            calendar.resolveAdjustedOneTimeDate(raw)
-        } else {
-            raw
-        }
+        // 一次性时段始终按指定日期生效，不参与校历调休
+        return parsedOneTimeDate()
     }
 
     fun isExpiredAt(
         now: LocalDateTime = LocalDateTime.now(),
-        calendar: ZjuAcademicCalendarConfig? = null
+        calendar: ZjuAcademicCalendarConfig? = null,
+        bufferMinutes: Int = ZjuBellSchedule.DEFAULT_BUFFER_MINUTES
     ): Boolean {
         if (!isOneTime) return false
         val effDate = effectiveOneTimeDate(calendar) ?: return true
@@ -766,24 +769,25 @@ data class CustomPollingWindow(
         if (effDate.isBefore(today)) return true
         if (effDate == today) {
             val nowSec = now.hour * 3600 + now.minute * 60 + now.second
-            return nowSec > endMinuteOfDay.coerceIn(0, 24 * 60 - 1) * 60
+            val effectiveEndMin = (endMinuteOfDay + bufferMinutes).coerceIn(0, MAX_END_MINUTE)
+            return nowSec > effectiveEndMin * 60
         }
         return false
     }
 
     fun scheduleSummaryText(): String {
-        val datePart = if (isOneTime) {
+        if (isOneTime) {
             val d = parsedOneTimeDate()
-            if (d != null) "一次性 ${d.monthValue}月${d.dayOfMonth}日" else "一次性"
-        } else {
-            val sorted = daysOfWeek.filter { it in 1..7 }.distinct().sorted()
-            when {
-                sorted.size == 7 -> "每天"
-                sorted == listOf(1, 2, 3, 4, 5) -> "工作日"
-                sorted == listOf(6, 7) -> "周末"
-                sorted.isEmpty() -> "未选星期"
-                else -> "每" + sorted.joinToString("、") { ZjuBellSchedule.weekdayName(it) }
-            }
+            val datePart = if (d != null) "一次性 ${d.monthValue}月${d.dayOfMonth}日" else "一次性"
+            return "$datePart $timeRangeText"
+        }
+        val sorted = daysOfWeek.filter { it in 1..7 }.distinct().sorted()
+        val datePart = when {
+            sorted.size == 7 -> "每天"
+            sorted == listOf(1, 2, 3, 4, 5) -> "工作日"
+            sorted == listOf(6, 7) -> "周末"
+            sorted.isEmpty() -> "未选星期"
+            else -> "每" + sorted.joinToString("、") { ZjuBellSchedule.weekdayName(it) }
         }
         val calPart = if (followCalendarAdjustment) "参与调休" else "不参与调休"
         return "$datePart $timeRangeText · $calPart"
@@ -793,8 +797,8 @@ data class CustomPollingWindow(
     fun sanitized(): CustomPollingWindow? {
         val cleanId = (id ?: "").trim()
         if (cleanId.isEmpty()) return null
-        val safeStart = startMinuteOfDay.coerceIn(0, 24 * 60 - 2)
-        val safeEnd = endMinuteOfDay.coerceIn(safeStart + 1, 24 * 60 - 1)
+        val safeStart = startMinuteOfDay.coerceIn(MIN_START_MINUTE, MAX_START_MINUTE)
+        val safeEnd = endMinuteOfDay.coerceIn(safeStart + 1, MAX_END_MINUTE)
         val safeDays = (daysOfWeek ?: emptyList()).filter { it in 1..7 }.distinct().sorted()
         val safeDate = parsedOneTimeDate()?.toString().orEmpty()
         if (isOneTime && safeDate.isEmpty()) return null
@@ -805,6 +809,7 @@ data class CustomPollingWindow(
             daysOfWeek = if (isOneTime) emptyList() else safeDays,
             startMinuteOfDay = safeStart,
             endMinuteOfDay = safeEnd,
+            followCalendarAdjustment = if (isOneTime) false else followCalendarAdjustment,
             oneTimeDateIso = if (isOneTime) safeDate else ""
         )
     }
@@ -820,6 +825,72 @@ data class CustomPollingWindow(
         location = if (isOneTime) "一次性自定义" else "自定义时段",
         teacher = ""
     )
+
+    companion object {
+        const val MIN_START_MINUTE = 0
+        const val MAX_START_MINUTE = 24 * 60 - 2 // 23:58
+        const val MIN_END_MINUTE = 1             // 00:01
+        const val MAX_END_MINUTE = 24 * 60 - 1   // 23:59
+        const val WHEEL_MINUTE_STEP = 5
+        const val DEFAULT_DURATION_MINUTES = 45
+
+        fun snapMinuteOfDayToStep(
+            minuteOfDay: Int,
+            stepMinutes: Int = WHEEL_MINUTE_STEP
+        ): Int {
+            val step = stepMinutes.coerceAtLeast(1)
+            val maxOnGrid = (MAX_END_MINUTE / step) * step
+            val clamped = minuteOfDay.coerceIn(MIN_START_MINUTE, MAX_END_MINUTE)
+            val snapped = ((clamped + step / 2) / step) * step
+            return snapped.coerceIn(MIN_START_MINUTE, maxOnGrid)
+        }
+
+        /**
+         * 调整开始时刻时自动保障起止区间严格合法且对齐滚轮步进（默认 5 分钟间隔：00:00 <= start < end <= 23:55）
+         */
+        fun adjustTimeRangeOnStartChanged(
+            newStartMinute: Int,
+            currentEndMinute: Int,
+            defaultDurationMinutes: Int = DEFAULT_DURATION_MINUTES,
+            stepMinutes: Int = WHEEL_MINUTE_STEP
+        ): Pair<Int, Int> {
+            val step = stepMinutes.coerceAtLeast(1)
+            val maxEnd = (MAX_END_MINUTE / step) * step
+            val maxStart = (maxEnd - step).coerceAtLeast(MIN_START_MINUTE)
+            val safeStart = snapMinuteOfDayToStep(newStartMinute, step).coerceIn(MIN_START_MINUTE, maxStart)
+            val snappedCurrentEnd = snapMinuteOfDayToStep(currentEndMinute, step)
+            val safeEnd = if (snappedCurrentEnd > safeStart) {
+                snappedCurrentEnd.coerceIn(safeStart + step, maxEnd)
+            } else {
+                val durAligned = ((defaultDurationMinutes.coerceAtLeast(step) + step - 1) / step) * step
+                (safeStart + durAligned).coerceAtMost(maxEnd)
+            }
+            return safeStart to safeEnd
+        }
+
+        /**
+         * 调整结束时刻时自动保障起止区间严格合法且对齐滚轮步进（默认 5 分钟间隔：00:00 <= start < end <= 23:55）
+         */
+        fun adjustTimeRangeOnEndChanged(
+            currentStartMinute: Int,
+            newEndMinute: Int,
+            defaultDurationMinutes: Int = DEFAULT_DURATION_MINUTES,
+            stepMinutes: Int = WHEEL_MINUTE_STEP
+        ): Pair<Int, Int> {
+            val step = stepMinutes.coerceAtLeast(1)
+            val maxEnd = (MAX_END_MINUTE / step) * step
+            val minEnd = step.coerceAtMost(maxEnd)
+            val safeEnd = snapMinuteOfDayToStep(newEndMinute, step).coerceIn(minEnd, maxEnd)
+            val snappedCurrentStart = snapMinuteOfDayToStep(currentStartMinute, step)
+            val safeStart = if (snappedCurrentStart < safeEnd) {
+                snappedCurrentStart.coerceIn(MIN_START_MINUTE, safeEnd - step)
+            } else {
+                val durAligned = ((defaultDurationMinutes.coerceAtLeast(step) + step - 1) / step) * step
+                (safeEnd - durAligned).coerceAtLeast(MIN_START_MINUTE)
+            }
+            return safeStart to safeEnd
+        }
+    }
 }
 
 /**
@@ -990,7 +1061,7 @@ object ZjuBellSchedule {
                 }
             }
 
-            // 1B. 周期自定义课表外时段
+            // 1B. 周期自定义课表外时段（默认同样在所选起止时间前后各延伸 bufferMinutes）
             for (cw in activeCustom) {
                 if (cw.isOneTime) continue
                 val matchedToday = if (cw.followCalendarAdjustment) {
@@ -999,9 +1070,9 @@ object ZjuBellSchedule {
                     naturalDow in cw.daysOfWeek
                 }
                 if (!matchedToday) continue
-                val winStartMin = cw.startMinuteOfDay.coerceIn(0, maxEndMinute)
+                val winStartMin = (cw.startMinuteOfDay - bufferMinutes).coerceIn(0, maxEndMinute)
                 val winStartSec = winStartMin * 60
-                val winEndSec = cw.endMinuteOfDay.coerceIn(winStartMin, maxEndMinute) * 60
+                val winEndSec = (cw.endMinuteOfDay + bufferMinutes).coerceIn(winStartMin, maxEndMinute) * 60
                 val pseudoSlot = cw.toPseudoScheduleSlot(if (cw.followCalendarAdjustment) effectiveDow else naturalDow)
                 if (offset == 0 && nowSecondOfDay in winStartSec..winEndSec) {
                     return WindowEvaluation(
@@ -1023,15 +1094,15 @@ object ZjuBellSchedule {
             }
         }
 
-        // 2. 评估所有一次性自定义时段（允许超过 14 天之后的未来指定日期）
+        // 2. 评估所有一次性自定义时段（允许超过 14 天之后的未来指定日期，默认前后各延伸 bufferMinutes）
         for (cw in activeCustom) {
             if (!cw.isOneTime) continue
             val effDate = cw.effectiveOneTimeDate(calendar) ?: continue
             val dayOffset = ChronoUnit.DAYS.between(today, effDate)
             if (dayOffset < 0L) continue
-            val winStartMin = cw.startMinuteOfDay.coerceIn(0, maxEndMinute)
+            val winStartMin = (cw.startMinuteOfDay - bufferMinutes).coerceIn(0, maxEndMinute)
             val winStartSec = winStartMin * 60
-            val winEndSec = cw.endMinuteOfDay.coerceIn(winStartMin, maxEndMinute) * 60
+            val winEndSec = (cw.endMinuteOfDay + bufferMinutes).coerceIn(winStartMin, maxEndMinute) * 60
             val pseudoSlot = cw.toPseudoScheduleSlot(effDate.dayOfWeek.value)
             if (dayOffset == 0L && nowSecondOfDay in winStartSec..winEndSec) {
                 return WindowEvaluation(
@@ -1300,6 +1371,129 @@ data class SignHistoryEntry(
     val detail: String,
     val courseId: Long = 0L
 )
+
+/**
+ * 守护统计单桶计数（用于日 / 月 / 年 / 总四个维度聚合）
+ */
+data class GuardStatBucket(
+    val polls: Long = 0L,
+    val pollSuccess: Long = 0L,
+    val pollFailure: Long = 0L,
+    val signSuccess: Long = 0L,
+    val signFailure: Long = 0L
+) {
+    operator fun plus(other: GuardStatBucket): GuardStatBucket = GuardStatBucket(
+        polls = polls + other.polls,
+        pollSuccess = pollSuccess + other.pollSuccess,
+        pollFailure = pollFailure + other.pollFailure,
+        signSuccess = signSuccess + other.signSuccess,
+        signFailure = signFailure + other.signFailure
+    )
+
+    val totalSigns: Long get() = signSuccess + signFailure
+
+    val pollSuccessRatePct: Double
+        get() = if (polls > 0L) pollSuccess * 100.0 / polls else 0.0
+
+    val signSuccessRatePct: Double
+        get() = if (totalSigns > 0L) signSuccess * 100.0 / totalSigns else 0.0
+}
+
+/**
+ * 持久化守护统计快照（类似 AI Token 用量统计：按日 / 月 / 年 / 总精确累计轮询次数与成功/失败数）
+ */
+data class GuardStatistics(
+    val firstRecordedDateIso: String = "",
+    val total: GuardStatBucket = GuardStatBucket(),
+    val dailyBuckets: Map<String, GuardStatBucket> = emptyMap(),
+    val monthlyBuckets: Map<String, GuardStatBucket> = emptyMap(),
+    val yearlyBuckets: Map<String, GuardStatBucket> = emptyMap()
+) {
+    @Suppress("USELESS_ELVIS")
+    fun todayBucket(today: LocalDate = LocalDate.now()): GuardStatBucket =
+        (dailyBuckets ?: emptyMap())[today.toString()] ?: GuardStatBucket()
+
+    @Suppress("USELESS_ELVIS")
+    fun monthBucket(today: LocalDate = LocalDate.now()): GuardStatBucket {
+        val key = "%04d-%02d".format(today.year, today.monthValue)
+        return (monthlyBuckets ?: emptyMap())[key] ?: GuardStatBucket()
+    }
+
+    @Suppress("USELESS_ELVIS")
+    fun yearBucket(today: LocalDate = LocalDate.now()): GuardStatBucket =
+        (yearlyBuckets ?: emptyMap())[today.year.toString()] ?: GuardStatBucket()
+
+    @Suppress("USELESS_ELVIS")
+    fun totalBucket(): GuardStatBucket = total ?: GuardStatBucket()
+
+    @Suppress("USELESS_ELVIS")
+    fun recentDailySeries(days: Int = 7, today: LocalDate = LocalDate.now()): List<Pair<LocalDate, GuardStatBucket>> {
+        val map = dailyBuckets ?: emptyMap()
+        val safeDays = days.coerceIn(1, 30)
+        return (safeDays - 1 downTo 0).map { offset ->
+            val d = today.minusDays(offset.toLong())
+            d to (map[d.toString()] ?: GuardStatBucket())
+        }
+    }
+
+    fun recordPoll(success: Boolean, today: LocalDate = LocalDate.now()): GuardStatistics =
+        recordDelta(
+            delta = GuardStatBucket(
+                polls = 1L,
+                pollSuccess = if (success) 1L else 0L,
+                pollFailure = if (success) 0L else 1L
+            ),
+            today = today
+        )
+
+    fun recordSign(success: Boolean, today: LocalDate = LocalDate.now()): GuardStatistics =
+        recordDelta(
+            delta = GuardStatBucket(
+                signSuccess = if (success) 1L else 0L,
+                signFailure = if (success) 0L else 1L
+            ),
+            today = today
+        )
+
+    @Suppress("USELESS_ELVIS")
+    private fun recordDelta(delta: GuardStatBucket, today: LocalDate): GuardStatistics {
+        val dayKey = today.toString()
+        val monthKey = "%04d-%02d".format(today.year, today.monthValue)
+        val yearKey = today.year.toString()
+
+        val safeDaily = (dailyBuckets ?: emptyMap()).toMutableMap()
+        safeDaily[dayKey] = (safeDaily[dayKey] ?: GuardStatBucket()) + delta
+        if (safeDaily.size > MAX_DAILY_BUCKETS) {
+            val cutoffIso = today.minusDays(MAX_DAILY_BUCKETS.toLong()).toString()
+            safeDaily.keys.removeAll { it < cutoffIso }
+        }
+
+        val safeMonthly = (monthlyBuckets ?: emptyMap()).toMutableMap()
+        safeMonthly[monthKey] = (safeMonthly[monthKey] ?: GuardStatBucket()) + delta
+        if (safeMonthly.size > MAX_MONTHLY_BUCKETS) {
+            val cutoffMonth = today.minusMonths(MAX_MONTHLY_BUCKETS.toLong())
+            val cutoffKey = "%04d-%02d".format(cutoffMonth.year, cutoffMonth.monthValue)
+            safeMonthly.keys.removeAll { it < cutoffKey }
+        }
+
+        val safeYearly = (yearlyBuckets ?: emptyMap()).toMutableMap()
+        safeYearly[yearKey] = (safeYearly[yearKey] ?: GuardStatBucket()) + delta
+
+        val firstDate = (firstRecordedDateIso ?: "").ifBlank { dayKey }
+        return GuardStatistics(
+            firstRecordedDateIso = firstDate,
+            total = (total ?: GuardStatBucket()) + delta,
+            dailyBuckets = safeDaily,
+            monthlyBuckets = safeMonthly,
+            yearlyBuckets = safeYearly
+        )
+    }
+
+    companion object {
+        private const val MAX_DAILY_BUCKETS = 400
+        private const val MAX_MONTHLY_BUCKETS = 24
+    }
+}
 
 enum class AccountDotStatus {
     ACTIVE_OK,

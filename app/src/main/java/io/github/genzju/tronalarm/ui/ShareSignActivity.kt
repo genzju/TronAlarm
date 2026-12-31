@@ -32,6 +32,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -39,27 +40,34 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import io.github.genzju.tronalarm.ZjuRollcallApp
+import io.github.genzju.tronalarm.data.protocol.CoreProtocols
 import io.github.genzju.tronalarm.data.qr.QrImageDecoder
 import io.github.genzju.tronalarm.ui.components.AppButton
+import io.github.genzju.tronalarm.ui.components.AppOutlinedButton
 import io.github.genzju.tronalarm.ui.theme.AppMotion
 import io.github.genzju.tronalarm.ui.theme.AppShapes
+import io.github.genzju.tronalarm.ui.theme.AppSpacing
 import io.github.genzju.tronalarm.ui.theme.LocalAppAnimationMode
 import io.github.genzju.tronalarm.ui.theme.ZjuAlarmTheme
 import io.github.genzju.tronalarm.ui.theme.appStatusColors
 import io.github.genzju.tronalarm.ui.theme.appSubtleBorderColor
 import io.github.genzju.tronalarm.ui.theme.modalEntranceEffect
+import io.github.genzju.tronalarm.ui.theme.pressBounceClickable
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 
 /**
  * 微信 / 钉钉 / QQ 群图片或文本一键「分享到 -> TronAlarm」透明悬浮卡片：
- * 同学在群里发课堂二维码照片时，无需保存图片再打开 App，直接点击系统「分享」选本应用，
- * 0.5 秒内完成离线识码 -> 提取动态 data -> 提交签到 -> 自动停掉正在响的手机闹钟！
+ * - 分享受信任的实时中继观看链接时，直接跳转内置实时中继页面进入对应房间自动识码；
+ * - 分享课堂二维码照片或二维码文本时，离线识码并秒签，成功后自动短暂延时返回原应用（点击卡片可停留查看），失败支持一键重试。
  */
 class ShareSignActivity : ComponentActivity() {
 
     private sealed interface ShareSignUiState {
         data class Processing(val step: String) : ShareSignUiState
+        data object Redirected : ShareSignUiState
         data class Done(val success: Boolean, val courseTitle: String, val detail: String) : ShareSignUiState
     }
 
@@ -84,12 +92,15 @@ class ShareSignActivity : ComponentActivity() {
                 animationMode = config.animationMode
             ) {
                 val incomingIntent by activeIntentState
+                var retrySeq by remember { mutableIntStateOf(0) }
+                var autoCloseCancelled by remember(incomingIntent, retrySeq) { mutableStateOf(false) }
+                var autoCloseSecondsLeft by remember(incomingIntent, retrySeq) { mutableIntStateOf(2) }
                 var uiState by remember {
-                    mutableStateOf<ShareSignUiState>(ShareSignUiState.Processing("正在读取分享的二维码..."))
+                    mutableStateOf<ShareSignUiState>(ShareSignUiState.Processing("正在读取分享内容..."))
                 }
 
-                LaunchedEffect(incomingIntent) {
-                    uiState = ShareSignUiState.Processing("正在读取分享的二维码...")
+                LaunchedEffect(incomingIntent, retrySeq) {
+                    uiState = ShareSignUiState.Processing("正在读取分享内容...")
                     uiState = try {
                         processIncomingShareIntent(app, incomingIntent)
                     } catch (ce: CancellationException) {
@@ -97,6 +108,25 @@ class ShareSignActivity : ComponentActivity() {
                     } catch (e: Exception) {
                         ShareSignUiState.Done(false, "二维码解析", "处理分享内容异常：${e.message ?: "请重试"}")
                     }
+                }
+
+                LaunchedEffect(uiState, autoCloseCancelled) {
+                    val done = uiState as? ShareSignUiState.Done
+                    if (done != null && done.success && !autoCloseCancelled) {
+                        autoCloseSecondsLeft = 2
+                        delay(1_000L)
+                        if (!autoCloseCancelled) {
+                            autoCloseSecondsLeft = 1
+                            delay(900L)
+                            if (!autoCloseCancelled) {
+                                finish()
+                            }
+                        }
+                    }
+                }
+
+                if (uiState is ShareSignUiState.Redirected) {
+                    return@ZjuAlarmTheme
                 }
 
                 Box(
@@ -116,6 +146,16 @@ class ShareSignActivity : ComponentActivity() {
                         modifier = Modifier
                             .fillMaxWidth()
                             .modalEntranceEffect()
+                            .then(
+                                if ((uiState as? ShareSignUiState.Done)?.success == true && !autoCloseCancelled) {
+                                    Modifier.pressBounceClickable(
+                                        scaleDown = AppMotion.PRESS_SCALE_CARD,
+                                        onClick = { autoCloseCancelled = true }
+                                    )
+                                } else {
+                                    Modifier
+                                }
+                            )
                     ) {
                         AnimatedContent(
                             targetState = uiState,
@@ -126,7 +166,7 @@ class ShareSignActivity : ComponentActivity() {
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(24.dp),
+                                    .padding(20.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally
                             ) {
                                 when (s) {
@@ -138,13 +178,15 @@ class ShareSignActivity : ComponentActivity() {
                                             style = MaterialTheme.typography.titleMedium,
                                             fontWeight = FontWeight.Bold
                                         )
-                                        Spacer(modifier = Modifier.height(8.dp))
+                                        Spacer(modifier = Modifier.height(AppSpacing.ItemGap))
                                         Text(
                                             text = s.step,
                                             style = MaterialTheme.typography.bodyMedium,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
+
+                                    is ShareSignUiState.Redirected -> Unit
 
                                     is ShareSignUiState.Done -> {
                                         Icon(
@@ -153,29 +195,45 @@ class ShareSignActivity : ComponentActivity() {
                                             tint = if (s.success) statusPalette.success.dot else statusPalette.danger.dot,
                                             modifier = Modifier.size(52.dp)
                                         )
-                                        Spacer(modifier = Modifier.height(12.dp))
+                                        Spacer(modifier = Modifier.height(AppSpacing.CardGap))
                                         Text(
-                                            text = if (s.success) "二维码秒签成功！" else "二维码签到未成功",
+                                            text = if (s.success) "二维码秒签成功" else "二维码签到未成功",
                                             style = MaterialTheme.typography.titleLarge,
                                             fontWeight = FontWeight.Bold
                                         )
-                                        Spacer(modifier = Modifier.height(6.dp))
+                                        Spacer(modifier = Modifier.height(AppSpacing.CompactGap))
                                         Text(
                                             text = "课程：${s.courseTitle}",
                                             style = MaterialTheme.typography.bodyMedium,
                                             fontWeight = FontWeight.SemiBold
                                         )
-                                        Spacer(modifier = Modifier.height(6.dp))
+                                        Spacer(modifier = Modifier.height(AppSpacing.CompactGap))
                                         Text(
                                             text = s.detail,
                                             style = MaterialTheme.typography.bodyMedium,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
-                                        Spacer(modifier = Modifier.height(20.dp))
+                                        if (s.success && !autoCloseCancelled) {
+                                            Spacer(modifier = Modifier.height(AppSpacing.ItemGap))
+                                            Text(
+                                                text = "${autoCloseSecondsLeft}s 后自动返回（轻触卡片可停留查看）",
+                                                fontSize = 11.5.sp,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        Spacer(modifier = Modifier.height(18.dp))
                                         Row(
                                             modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.End
+                                            horizontalArrangement = Arrangement.spacedBy(
+                                                AppSpacing.ItemGap,
+                                                Alignment.End
+                                            )
                                         ) {
+                                            if (!s.success) {
+                                                AppOutlinedButton(onClick = { retrySeq++ }) {
+                                                    Text("重试")
+                                                }
+                                            }
                                             AppButton(onClick = { finish() }) {
                                                 Text("完成并返回")
                                             }
@@ -226,10 +284,37 @@ class ShareSignActivity : ComponentActivity() {
             if (sharedText.isEmpty()) {
                 return ShareSignUiState.Done(false, "未知", "分享的文本为空")
             }
+            // 优先识别受信任实时中继观看链接，直接跳入内置实时中继页自动识码
+            val relayHost = app.prefsStore.configFlow.value.effectiveQrRelayHost()
+            val relayUrl = extractTrustedRelayUrlFromShareText(sharedText, relayHost)
+            if (relayUrl != null) {
+                val relayIntent = Intent(this, QrRelayActivity::class.java).apply {
+                    putExtra(QrRelayActivity.EXTRA_START_URL, relayUrl)
+                }
+                startActivity(relayIntent)
+                finish()
+                return ShareSignUiState.Redirected
+            }
             val (signRes, courseTitle) = app.orchestrator.signWithQrPayload(sharedText)
             return ShareSignUiState.Done(signRes.success, courseTitle, signRes.message)
         }
 
         return ShareSignUiState.Done(false, "未知", "暂不支持该分享类型: $mime")
+    }
+
+    companion object {
+        fun extractTrustedRelayUrlFromShareText(
+            sharedText: String,
+            trustedRelayHost: String
+        ): String? {
+            val watchUrl = CoreProtocols.extractRelayWatchUrlFromClipboard(
+                rawClipboardText = sharedText,
+                currentUrl = "",
+                trustedHost = trustedRelayHost
+            )
+            if (watchUrl != null) return watchUrl
+            val firstHttp = CoreProtocols.extractHttpUrlFromText(sharedText) ?: return null
+            return firstHttp.takeIf { CoreProtocols.isTrustedRelayUrl(it, trustedRelayHost) }
+        }
     }
 }

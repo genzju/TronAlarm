@@ -1,14 +1,12 @@
 package io.github.genzju.tronalarm.ui.components
 
 import android.Manifest
-import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
-import android.net.Uri
 import android.view.ViewGroup
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -89,6 +87,7 @@ import io.github.genzju.tronalarm.BuildConfig
 import io.github.genzju.tronalarm.data.model.AppAnimationMode
 import io.github.genzju.tronalarm.data.model.CampusLocationPreset
 import io.github.genzju.tronalarm.data.protocol.CoreProtocols
+import io.github.genzju.tronalarm.ui.InAppWebViewerActivity
 import io.github.genzju.tronalarm.ui.theme.AlarmCrimson
 import io.github.genzju.tronalarm.ui.theme.AnimatedInlineState
 import io.github.genzju.tronalarm.ui.theme.AppMotion
@@ -822,9 +821,11 @@ private fun AmapPrivacyConsentDialog(
 
                 AppTextButton(
                     onClick = {
-                        runCatching {
-                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(AMAP_PRIVACY_POLICY_URL)))
-                        }
+                        InAppWebViewerActivity.openPreferred(
+                            context = context,
+                            url = AMAP_PRIVACY_POLICY_URL,
+                            title = "高德隐私权政策"
+                        )
                     },
                     contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
                 ) {

@@ -166,6 +166,7 @@ class RollcallMonitorService : Service() {
         }
 
         app.orchestrator.setServiceRunningState(true)
+        GuardQuickSettingsTileService.requestSync(applicationContext)
         app.alarmController.cancelMonitorInterruptedNotification()
         DiagnosticLogBuffer.log("SERVICE", "前台签到守护服务已启动")
         startPollingLoopIfNeeded()
@@ -196,19 +197,7 @@ class RollcallMonitorService : Service() {
                     var slots = app.prefsStore.courseSchedulesFlow.value
                     val excludedCourses = app.prefsStore.excludedPollingCoursesFlow.value
                     val customWindows = app.prefsStore.customPollingWindowsFlow.value
-                    // 按需后台刷新当学期校历（24h 缓存命中直接零开销返回，不阻塞轮询）
-                    val existingCalendar = app.prefsStore.academicCalendarFlow.value
                     val todayDate = LocalDateTime.now().toLocalDate()
-                    val expectedSemesterId = io.github.genzju.tronalarm.data.model.ZjuAcademicTermInfo
-                        .currentForDate(todayDate).semesterId
-                    if (existingCalendar == null ||
-                        existingCalendar.semesterId != expectedSemesterId ||
-                        (System.currentTimeMillis() - existingCalendar.fetchedAtMillis) >= 24L * 60L * 60L * 1000L
-                    ) {
-                        serviceScope.launch(Dispatchers.IO) {
-                            runCatching { app.tronClient.syncAcademicCalendarIfNeeded(force = false) }
-                        }
-                    }
                     val calendar = app.prefsStore.academicCalendarFlow.value
                     val todayCalendarAdj = calendar?.resolveDate(todayDate)
 
@@ -820,6 +809,7 @@ class RollcallMonitorService : Service() {
         pollingJob?.cancel()
         lastNotifiedContent = null
         app.orchestrator.setServiceRunningState(false)
+        GuardQuickSettingsTileService.requestSync(applicationContext)
         if (!stoppedByUser && app.prefsStore.monitorEnabledByUser && app.prefsStore.hasCredentialsOrCookies()) {
             scheduleReviveIfNeeded()
         }

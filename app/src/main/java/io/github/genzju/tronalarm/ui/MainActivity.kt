@@ -22,6 +22,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -54,9 +55,12 @@ import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
 
+    private var pendingShortcutIntent = mutableStateOf<Intent?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        captureActionIntentIfAny(intent)
         val app = application as ZjuRollcallApp
         HyperOsPermissionHelper.applyExcludeFromRecents(this, app.prefsStore.configFlow.value.hideFromRecents)
 
@@ -70,6 +74,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             val config by app.prefsStore.configFlow.collectAsState()
             val darkTheme = resolveDarkTheme(config.themeMode)
+            val shortcutIntent by pendingShortcutIntent
             SideEffect {
                 val controller = WindowInsetsControllerCompat(window, window.decorView)
                 controller.isAppearanceLightStatusBars = !darkTheme
@@ -80,7 +85,11 @@ class MainActivity : ComponentActivity() {
                 animationMode = config.animationMode,
                 darkTheme = darkTheme
             ) {
-                MainAppScaffold(app = app)
+                MainAppScaffold(
+                    app = app,
+                    shortcutIntent = shortcutIntent,
+                    onShortcutIntentConsumed = { pendingShortcutIntent.value = null }
+                )
             }
         }
     }
@@ -105,7 +114,6 @@ class MainActivity : ComponentActivity() {
             app.updateChecker.checkQuietlyIfDue(
                 hasNetwork = HyperOsPermissionHelper.hasActiveNetworkConnection(applicationContext)
             )
-            runCatching { app.tronClient.syncAcademicCalendarIfNeeded(force = false) }
         }
     }
 
@@ -117,13 +125,38 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        setIntent(intent)
+        captureActionIntentIfAny(intent)
         val app = application as ZjuRollcallApp
         HyperOsPermissionHelper.applyExcludeFromRecents(this, app.prefsStore.configFlow.value.hideFromRecents)
+    }
+
+    private fun captureActionIntentIfAny(incoming: Intent?) {
+        if (incoming == null) return
+        val act = incoming.action
+        val hasShortcutAction = act == ACTION_SHORTCUT_POLL_NOW ||
+            act == ACTION_SHORTCUT_CAMERA_QR ||
+            act == ACTION_SHORTCUT_QR_RELAY
+        val hasOpenTab = incoming.hasExtra(EXTRA_OPEN_TAB)
+        if (hasShortcutAction || hasOpenTab) {
+            pendingShortcutIntent.value = incoming
+        }
+    }
+
+    companion object {
+        const val EXTRA_OPEN_TAB = "extra_open_tab"
+        const val ACTION_SHORTCUT_POLL_NOW = "io.github.genzju.tronalarm.ACTION_SHORTCUT_POLL_NOW"
+        const val ACTION_SHORTCUT_CAMERA_QR = "io.github.genzju.tronalarm.ACTION_SHORTCUT_CAMERA_QR"
+        const val ACTION_SHORTCUT_QR_RELAY = "io.github.genzju.tronalarm.ACTION_SHORTCUT_QR_RELAY"
     }
 }
 
 @Composable
-private fun MainAppScaffold(app: ZjuRollcallApp) {
+private fun MainAppScaffold(
+    app: ZjuRollcallApp,
+    shortcutIntent: Intent?,
+    onShortcutIntentConsumed: () -> Unit
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -159,6 +192,42 @@ private fun MainAppScaffold(app: ZjuRollcallApp) {
     val savedAccounts by app.prefsStore.savedAccountsFlow.collectAsState()
     val activeAccountId by app.prefsStore.activeAccountIdFlow.collectAsState()
     val history by app.prefsStore.historyFlow.collectAsState()
+    val guardStats by app.prefsStore.guardStatsFlow.collectAsState()
+
+    LaunchedEffect(shortcutIntent) {
+        val incoming = shortcutIntent ?: return@LaunchedEffect
+        onShortcutIntentConsumed()
+        when (incoming.action) {
+            MainActivity.ACTION_SHORTCUT_POLL_NOW -> {
+                selectedTab = 0
+                val res = app.orchestrator.pollOnce(isManual = true)
+                val msg = res.fold(
+                    onSuccess = { list ->
+                        val ongoing = list.count { it.isOngoing }
+                        if (ongoing > 0) "立即巡检完成 · 发现 $ongoing 场进行中点名" else "立即巡检完成 · 暂无进行中点名"
+                    },
+                    onFailure = { "巡检失败：${it.message ?: "请检查网络或登录状态"}" }
+                )
+                showInstantSnackbar(msg)
+            }
+            MainActivity.ACTION_SHORTCUT_CAMERA_QR -> {
+                selectedTab = 0
+                showCameraScanner = true
+            }
+            MainActivity.ACTION_SHORTCUT_QR_RELAY -> {
+                runCatching {
+                    context.startActivity(Intent(context, QrRelayActivity::class.java))
+                }.onFailure { err ->
+                    showInstantSnackbar("无法打开实时中继页面：${err.message}")
+                }
+            }
+            else -> {
+                if (incoming.hasExtra(MainActivity.EXTRA_OPEN_TAB)) {
+                    selectedTab = incoming.getIntExtra(MainActivity.EXTRA_OPEN_TAB, 0).coerceIn(0, 2)
+                }
+            }
+        }
+    }
 
     val notifPermLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -285,6 +354,7 @@ private fun MainAppScaffold(app: ZjuRollcallApp) {
                         excludedPollingCourses = excludedPollingCourses,
                         customPollingWindows = customPollingWindows,
                         academicCalendar = academicCalendar,
+                        guardStats = guardStats,
                         shouldPlayInitialSelfCheckPop = !selfCheckInitialPopDone,
                         onInitialSelfCheckPopConsumed = { selfCheckInitialPopDone = true },
                         onToggleService = { enable ->
@@ -345,12 +415,9 @@ private fun MainAppScaffold(app: ZjuRollcallApp) {
                         app = app,
                         config = config,
                         entries = history,
+                        guardStats = guardStats,
                         availableUpdate = availableUpdate,
                         onOpenUpdateDialog = { rel -> updateDialogRelease = rel },
-                        onClearHistory = {
-                            app.prefsStore.clearHistory()
-                            showInstantSnackbar("已清空历史记录")
-                        },
                         onShowMessage = { msg -> showInstantSnackbar(msg) }
                     )
                 }

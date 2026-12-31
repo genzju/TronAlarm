@@ -1070,7 +1070,9 @@ internal fun AppModalDialog(
                     onDismiss = onDismiss
                 )
                 Column(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false),
                     verticalArrangement = Arrangement.spacedBy(AppSpacing.ItemGap),
                     content = content
                 )

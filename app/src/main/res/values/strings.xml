@@ -2,4 +2,5 @@
 <resources>
     <string name="app_name">TronAlarm</string>
     <string name="share_sign_label">TronAlarm</string>
+    <string name="qs_tile_guard_label">签到守护</string>
 </resources>

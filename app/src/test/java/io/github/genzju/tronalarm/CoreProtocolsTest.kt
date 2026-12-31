@@ -8,6 +8,7 @@ import io.github.genzju.tronalarm.data.model.CourseLocationBinding
 import io.github.genzju.tronalarm.data.model.CourseScheduleSlot
 import io.github.genzju.tronalarm.data.model.CustomPollingWindow
 import io.github.genzju.tronalarm.data.model.ExamTask
+import io.github.genzju.tronalarm.data.model.GuardStatistics
 import io.github.genzju.tronalarm.data.model.NetworkConnectivityReport
 import io.github.genzju.tronalarm.data.model.NetworkProbeItem
 import io.github.genzju.tronalarm.data.model.NetworkProbeStatus
@@ -2629,19 +2630,80 @@ class CoreProtocolsTest {
             ).isActiveNow
         )
 
-        // 3. 一次性时段（不参与调休 vs 参与调休对调 vs 纯放假跳过 + 过期检测）
+        // 3. 一次性时段强制不参与校历调休（默认前后各 ±5 分钟缓冲；即便传入 followCalendarAdjustment=true 或命中节假日/调休日，也始终按原日期生效）
         assertTrue(
             ZjuBellSchedule.evaluatePollingWindow(
                 slots = emptyList(),
-                now = LocalDateTime.of(2026, 12, 31, 10, 30),
+                now = LocalDateTime.of(2026, 12, 31, 9, 55),
                 customWindows = listOf(oneTimeIgnore),
                 calendar = cal
             ).isActiveNow
         )
-        assertTrue(oneTimeIgnore.isExpiredAt(LocalDateTime.of(2026, 12, 31, 11, 5), cal))
-        assertFalse(oneTimeIgnore.isExpiredAt(LocalDateTime.of(2026, 12, 31, 10, 30), cal))
-        assertEquals(LocalDate.of(2027, 1, 4), oneTimeFollowExchange.effectiveOneTimeDate(cal))
+        assertFalse(
+            ZjuBellSchedule.evaluatePollingWindow(
+                slots = emptyList(),
+                now = LocalDateTime.of(2026, 12, 31, 9, 54),
+                customWindows = listOf(oneTimeIgnore),
+                calendar = cal
+            ).isActiveNow
+        )
         assertTrue(
+            ZjuBellSchedule.evaluatePollingWindow(
+                slots = emptyList(),
+                now = LocalDateTime.of(2026, 12, 31, 11, 5),
+                customWindows = listOf(oneTimeIgnore),
+                calendar = cal
+            ).isActiveNow
+        )
+        assertFalse(
+            ZjuBellSchedule.evaluatePollingWindow(
+                slots = emptyList(),
+                now = LocalDateTime.of(2026, 12, 31, 11, 6),
+                customWindows = listOf(oneTimeIgnore),
+                calendar = cal
+            ).isActiveNow
+        )
+        assertFalse(oneTimeIgnore.isExpiredAt(LocalDateTime.of(2026, 12, 31, 11, 5), cal))
+        assertTrue(oneTimeIgnore.isExpiredAt(LocalDateTime.of(2026, 12, 31, 11, 6), cal))
+        assertFalse(oneTimeIgnore.scheduleSummaryText().contains("调休"))
+
+        // 周期自定义时段同样默认 ±5 分钟缓冲
+        assertTrue(
+            ZjuBellSchedule.evaluatePollingWindow(
+                slots = emptyList(),
+                now = LocalDateTime.of(2027, 1, 4, 18, 55),
+                customWindows = listOf(recurringFollow),
+                calendar = cal
+            ).isActiveNow
+        )
+        assertTrue(
+            ZjuBellSchedule.evaluatePollingWindow(
+                slots = emptyList(),
+                now = LocalDateTime.of(2027, 1, 4, 21, 5),
+                customWindows = listOf(recurringFollow),
+                calendar = cal
+            ).isActiveNow
+        )
+        assertFalse(
+            ZjuBellSchedule.evaluatePollingWindow(
+                slots = emptyList(),
+                now = LocalDateTime.of(2027, 1, 4, 21, 6),
+                customWindows = listOf(recurringFollow),
+                calendar = cal
+            ).isActiveNow
+        )
+
+        assertEquals(LocalDate.of(2026, 12, 31), oneTimeFollowExchange.effectiveOneTimeDate(cal))
+        assertEquals(false, oneTimeFollowExchange.sanitized()!!.followCalendarAdjustment)
+        assertTrue(
+            ZjuBellSchedule.evaluatePollingWindow(
+                slots = emptyList(),
+                now = LocalDateTime.of(2026, 12, 31, 15, 30),
+                customWindows = listOf(oneTimeFollowExchange),
+                calendar = cal
+            ).isActiveNow
+        )
+        assertFalse(
             ZjuBellSchedule.evaluatePollingWindow(
                 slots = emptyList(),
                 now = LocalDateTime.of(2027, 1, 4, 15, 30),
@@ -2649,9 +2711,28 @@ class CoreProtocolsTest {
                 calendar = cal
             ).isActiveNow
         )
-        assertNull(oneTimeFollowHoliday.effectiveOneTimeDate(cal))
+        assertEquals(LocalDate.of(2027, 1, 1), oneTimeFollowHoliday.effectiveOneTimeDate(cal))
+        assertEquals(false, oneTimeFollowHoliday.sanitized()!!.followCalendarAdjustment)
 
-        // 4. 超过 14 天之后的未来一次性时段仍可正确算出下次自动开启时间
+        // 3B. 5 分钟步进滚轮选时器起止联动合法区间约束（00:00 <= start < end <= 23:55）与 ±5 分钟巡检文本
+        assertEquals(19 * 60 to 21 * 60 + 15, CustomPollingWindow.adjustTimeRangeOnStartChanged(19 * 60, 21 * 60 + 15))
+        assertEquals(22 * 60 to 22 * 60 + 45, CustomPollingWindow.adjustTimeRangeOnStartChanged(22 * 60, 21 * 60 + 15))
+        assertEquals(23 * 60 + 50 to 23 * 60 + 55, CustomPollingWindow.adjustTimeRangeOnStartChanged(23 * 60 + 55, 23 * 60 + 55))
+        assertEquals(0 to 5, CustomPollingWindow.adjustTimeRangeOnEndChanged(8 * 60, 0))
+        assertEquals(6 * 60 + 45 to 7 * 60 + 30, CustomPollingWindow.adjustTimeRangeOnEndChanged(8 * 60, 7 * 60 + 30))
+        assertEquals(0 to 15, CustomPollingWindow.adjustTimeRangeOnEndChanged(30, 15))
+        assertEquals(16 * 60 + 15, CustomPollingWindow.snapMinuteOfDayToStep(16 * 60 + 17))
+        assertEquals(
+            "16:10-17:55",
+            CustomPollingWindow(
+                id = "cw_pm2",
+                daysOfWeek = listOf(1),
+                startMinuteOfDay = 16 * 60 + 15,
+                endMinuteOfDay = 17 * 60 + 50
+            ).pollWindowRangeText()
+        )
+
+        // 4. 超过 14 天之后的未来一次性时段仍可正确算出下次自动开启时间（含提前 5 分钟缓冲）
         val farFutureOnce = CustomPollingWindow(
             id = "cw_far",
             label = "期末答辩",
@@ -2668,7 +2749,7 @@ class CoreProtocolsTest {
             calendar = cal
         )
         assertFalse(farEval.isActiveNow)
-        assertEquals("1月25日 09:00（期末答辩）", farEval.nextWindowStartLabel)
+        assertEquals("1月25日 08:55（期末答辩）", farEval.nextWindowStartLabel)
 
         // 5. 多账号课表桶持久化解析兼容（含新字段与旧版缺省字段）
         val bucketJson = """
@@ -2963,5 +3044,70 @@ class CoreProtocolsTest {
         )
         assertEquals("content://media/internal/audio/media/42", switched.customAlarmRingtoneUri)
         assertEquals("晨曦铃声", switched.customAlarmRingtoneTitle)
+    }
+
+    @Test
+    fun testGuardStatisticsBucketsAndShareRelayLinkExtraction() {
+        val dPrevYear = LocalDate.of(2025, 12, 31)
+        val dPrevMonth = LocalDate.of(2026, 11, 20)
+        val dYesterday = LocalDate.of(2026, 12, 30)
+        val dToday = LocalDate.of(2026, 12, 31)
+
+        var stats = GuardStatistics()
+        stats = stats.recordPoll(success = true, today = dPrevYear)
+        stats = stats.recordSign(success = true, today = dPrevYear)
+        stats = stats.recordPoll(success = true, today = dPrevMonth)
+        stats = stats.recordPoll(success = false, today = dYesterday)
+        stats = stats.recordPoll(success = true, today = dToday)
+        stats = stats.recordPoll(success = true, today = dToday)
+        stats = stats.recordPoll(success = false, today = dToday)
+        stats = stats.recordSign(success = true, today = dToday)
+        stats = stats.recordSign(success = false, today = dToday)
+
+        assertEquals("2025-12-31", stats.firstRecordedDateIso)
+        // 日
+        assertEquals(3L, stats.todayBucket(dToday).polls)
+        assertEquals(2L, stats.todayBucket(dToday).pollSuccess)
+        assertEquals(1L, stats.todayBucket(dToday).pollFailure)
+        assertEquals(1L, stats.todayBucket(dToday).signSuccess)
+        assertEquals(1L, stats.todayBucket(dToday).signFailure)
+        // 月（12/30 + 12/31）
+        assertEquals(4L, stats.monthBucket(dToday).polls)
+        assertEquals(2L, stats.monthBucket(dToday).pollSuccess)
+        assertEquals(2L, stats.monthBucket(dToday).pollFailure)
+        // 年（2026-11 + 2026-12）
+        assertEquals(5L, stats.yearBucket(dToday).polls)
+        // 总计（2025 + 2026）
+        assertEquals(6L, stats.totalBucket().polls)
+        assertEquals(4L, stats.totalBucket().pollSuccess)
+        assertEquals(2L, stats.totalBucket().pollFailure)
+        assertEquals(2L, stats.totalBucket().signSuccess)
+        assertEquals(1L, stats.totalBucket().signFailure)
+
+        // 近 7 日序列与 JSON 往返
+        val series = stats.recentDailySeries(days = 7, today = dToday)
+        assertEquals(7, series.size)
+        assertEquals(dToday, series.last().first)
+        assertEquals(3L, series.last().second.polls)
+        assertEquals(1L, series[5].second.pollFailure)
+
+        val gson = Gson()
+        val roundTripped = gson.fromJson(gson.toJson(stats), GuardStatistics::class.java)
+        assertEquals(stats.totalBucket(), roundTripped.totalBucket())
+        assertEquals(stats.todayBucket(dToday), roundTripped.todayBucket(dToday))
+
+        // 微信分享文本中的实时中继链接识别（仅放行受信任中继域名）
+        val trustedHost = CoreProtocols.TRUSTED_RELAY_HOST
+        val chatMsg = "快扫码！实时中继观看房间：https://$trustedHost/watch/room9527，抓紧！"
+        assertEquals(
+            "https://$trustedHost/watch/room9527",
+            io.github.genzju.tronalarm.ui.ShareSignActivity.extractTrustedRelayUrlFromShareText(chatMsg, trustedHost)
+        )
+        assertNull(
+            io.github.genzju.tronalarm.ui.ShareSignActivity.extractTrustedRelayUrlFromShareText(
+                "https://evil.example.com/watch/room9527",
+                trustedHost
+            )
+        )
     }
 }

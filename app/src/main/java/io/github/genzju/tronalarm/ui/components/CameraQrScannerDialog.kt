@@ -6,6 +6,7 @@ import android.app.Activity
 import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.ImageFormat
+import android.graphics.Rect
 import android.graphics.SurfaceTexture
 import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CameraCharacteristics
@@ -13,12 +14,14 @@ import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CaptureRequest
 import android.media.ImageReader
+import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
 import android.view.Surface
 import android.view.TextureView
 import androidx.core.app.ActivityCompat
+import io.github.genzju.tronalarm.ui.AppSelectChip
 import io.github.genzju.tronalarm.util.HyperOsPermissionHelper
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -28,6 +31,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -35,8 +39,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.FlashOff
+import androidx.compose.material.icons.filled.FlashOn
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -45,6 +52,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -58,12 +66,14 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import io.github.genzju.tronalarm.ui.theme.AppMotion
 import io.github.genzju.tronalarm.ui.theme.AppShapes
+import io.github.genzju.tronalarm.ui.theme.AppSpacing
 import io.github.genzju.tronalarm.ui.theme.LocalAppAnimationMode
 import io.github.genzju.tronalarm.ui.theme.appSubtleBorderColor
 import io.github.genzju.tronalarm.ui.theme.modalEntranceEffect
@@ -180,10 +190,18 @@ fun CameraQrScannerDialog(
                         }
                     } else {
                         val currentOnDetected by rememberUpdatedState(onQrDetected)
+                        var hasFlash by remember { mutableStateOf(false) }
+                        var maxZoom by remember { mutableFloatStateOf(1f) }
+                        var selectedZoom by remember { mutableFloatStateOf(1f) }
+                        var torchEnabled by remember { mutableStateOf(false) }
                         val controller = remember {
                             ZeroSensorCamera2Scanner(
                                 context = context,
-                                onDetected = { currentOnDetected(it) }
+                                onDetected = { currentOnDetected(it) },
+                                onCapabilitiesReady = { flashAvail, zoomUpper ->
+                                    hasFlash = flashAvail
+                                    maxZoom = zoomUpper.coerceAtLeast(1f)
+                                }
                             )
                         }
 
@@ -193,44 +211,123 @@ fun CameraQrScannerDialog(
                             }
                         }
 
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(340.dp)
-                                .clip(AppShapes.SubCard)
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(AppSpacing.CollapsibleContentTop)
                         ) {
-                            AndroidView(
-                                modifier = Modifier.fillMaxSize(),
-                                factory = { ctx ->
-                                    TextureView(ctx).apply {
-                                        surfaceTextureListener = object : TextureView.SurfaceTextureListener {
-                                            override fun onSurfaceTextureAvailable(
-                                                surface: SurfaceTexture,
-                                                width: Int,
-                                                height: Int
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(340.dp)
+                                    .clip(AppShapes.SubCard)
+                            ) {
+                                AndroidView(
+                                    modifier = Modifier.fillMaxSize(),
+                                    factory = { ctx ->
+                                        TextureView(ctx).apply {
+                                            surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                                                override fun onSurfaceTextureAvailable(
+                                                    surface: SurfaceTexture,
+                                                    width: Int,
+                                                    height: Int
+                                                ) {
+                                                    controller.start(surface)
+                                                }
+
+                                                override fun onSurfaceTextureSizeChanged(
+                                                    surface: SurfaceTexture,
+                                                    width: Int,
+                                                    height: Int
+                                                ) = Unit
+
+                                                override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
+                                                    controller.stop()
+                                                    return true
+                                                }
+
+                                                override fun onSurfaceTextureUpdated(surface: SurfaceTexture) = Unit
+                                            }
+                                        }
+                                    }
+                                )
+                                QrScannerViewfinderOverlay(
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
+
+                            // 快捷变焦档位（1x / 2x / 3x）+ 手电筒开关（纯 Camera2 原生控制，零传感器权限）
+                            val zoomSteps = remember(maxZoom) {
+                                listOf(1f, 2f, 3f).filter { it <= maxZoom + 0.05f }.ifEmpty { listOf(1f) }
+                            }
+                            if (zoomSteps.size > 1 || hasFlash) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(AppSpacing.CompactGap),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    if (zoomSteps.size > 1) {
+                                        Row(
+                                            modifier = Modifier.weight(1f),
+                                            horizontalArrangement = Arrangement.spacedBy(AppSpacing.CompactGap)
+                                        ) {
+                                            zoomSteps.forEach { z ->
+                                                val picked = kotlin.math.abs(selectedZoom - z) < 0.05f
+                                                AppSelectChip(
+                                                    label = "${z.toInt()}x",
+                                                    selected = picked,
+                                                    fontSize = 12.sp,
+                                                    verticalPadding = 7.dp,
+                                                    onClick = {
+                                                        selectedZoom = z
+                                                        controller.setZoomRatio(z)
+                                                    },
+                                                    modifier = Modifier.weight(1f)
+                                                )
+                                            }
+                                        }
+                                    } else {
+                                        Spacer(modifier = Modifier.weight(1f))
+                                    }
+
+                                    if (hasFlash) {
+                                        if (torchEnabled) {
+                                            AppButton(
+                                                onClick = {
+                                                    torchEnabled = false
+                                                    controller.setTorchEnabled(false)
+                                                },
+                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                                modifier = Modifier.height(34.dp)
                                             ) {
-                                                controller.start(surface)
+                                                Icon(
+                                                    imageVector = Icons.Default.FlashOn,
+                                                    contentDescription = "关闭手电筒",
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Text("关灯", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                                             }
-
-                                            override fun onSurfaceTextureSizeChanged(
-                                                surface: SurfaceTexture,
-                                                width: Int,
-                                                height: Int
-                                            ) = Unit
-
-                                            override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
-                                                controller.stop()
-                                                return true
+                                        } else {
+                                            AppOutlinedButton(
+                                                onClick = {
+                                                    torchEnabled = true
+                                                    controller.setTorchEnabled(true)
+                                                },
+                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                                modifier = Modifier.height(34.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.FlashOff,
+                                                    contentDescription = "开启手电筒",
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Text("补光", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                                             }
-
-                                            override fun onSurfaceTextureUpdated(surface: SurfaceTexture) = Unit
                                         }
                                     }
                                 }
-                            )
-                            QrScannerViewfinderOverlay(
-                                modifier = Modifier.fillMaxSize()
-                            )
+                            }
                         }
                     }
                 }
@@ -267,7 +364,8 @@ private fun QrScannerViewfinderOverlay(
 
 private class ZeroSensorCamera2Scanner(
     private val context: Context,
-    private val onDetected: (String) -> Unit
+    private val onDetected: (String) -> Unit,
+    private val onCapabilitiesReady: (hasFlash: Boolean, maxZoom: Float) -> Unit
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val cameraLock = Any()
@@ -281,6 +379,12 @@ private class ZeroSensorCamera2Scanner(
     private var captureSession: CameraCaptureSession? = null
     private var imageReader: ImageReader? = null
     private var previewSurface: Surface? = null
+    private var sensorActiveRect: Rect? = null
+    private var hasFlashUnit: Boolean = false
+    private var minZoomRatio: Float = 1f
+    private var maxZoomRatio: Float = 1f
+    private var currentZoomRatio: Float = 1f
+    private var torchEnabled: Boolean = false
     private var reusableYBytes = ByteArray(0)
     private var frameCounter = 0
 
@@ -331,6 +435,22 @@ private class ZeroSensorCamera2Scanner(
             } ?: cm.cameraIdList.firstOrNull() ?: return
 
             val chars = cm.getCameraCharacteristics(backCamId)
+            val flashAvailable = chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+            val activeArray = chars.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
+            val (minZ, maxZ) = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val range = chars.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE)
+                (range?.lower ?: 1f).coerceAtLeast(1f) to (range?.upper ?: 1f).coerceAtLeast(1f)
+            } else {
+                1f to (chars.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM) ?: 1f).coerceAtLeast(1f)
+            }
+            synchronized(cameraLock) {
+                hasFlashUnit = flashAvailable
+                sensorActiveRect = activeArray
+                minZoomRatio = minZ
+                maxZoomRatio = maxZ
+            }
+            mainHandler.post { onCapabilitiesReady(flashAvailable, maxZ) }
+
             val chosenSize = runCatching {
                 val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
                 val sizes = map?.getOutputSizes(ImageFormat.YUV_420_888).orEmpty()
@@ -452,6 +572,100 @@ private class ZeroSensorCamera2Scanner(
         }
     }
 
+    fun setZoomRatio(zoom: Float) {
+        val handler: Handler
+        synchronized(cameraLock) {
+            currentZoomRatio = zoom.coerceIn(minZoomRatio, maxZoomRatio)
+            handler = bgHandler ?: return
+        }
+        handler.post { applyRepeatingRequestSafely() }
+    }
+
+    fun setTorchEnabled(enabled: Boolean) {
+        val handler: Handler
+        synchronized(cameraLock) {
+            torchEnabled = enabled && hasFlashUnit
+            handler = bgHandler ?: return
+        }
+        handler.post { applyRepeatingRequestSafely() }
+    }
+
+    private fun buildConfiguredCaptureRequest(
+        camera: CameraDevice,
+        pSurface: Surface,
+        readerSurface: Surface,
+        zoom: Float,
+        torch: Boolean,
+        flashAvailable: Boolean,
+        activeRect: Rect?
+    ): CaptureRequest {
+        val builder = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
+            addTarget(pSurface)
+            addTarget(readerSurface)
+            set(
+                CaptureRequest.CONTROL_AF_MODE,
+                CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE
+            )
+            if (flashAvailable) {
+                set(
+                    CaptureRequest.FLASH_MODE,
+                    if (torch) CaptureRequest.FLASH_MODE_TORCH else CaptureRequest.FLASH_MODE_OFF
+                )
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                set(CaptureRequest.CONTROL_ZOOM_RATIO, zoom.coerceIn(minZoomRatio, maxZoomRatio))
+            } else if (activeRect != null) {
+                val cropRect = if (zoom > 1.01f) {
+                    val cropW = (activeRect.width() / zoom).toInt().coerceAtLeast(1)
+                    val cropH = (activeRect.height() / zoom).toInt().coerceAtLeast(1)
+                    val left = ((activeRect.width() - cropW) / 2).coerceAtLeast(0)
+                    val top = ((activeRect.height() - cropH) / 2).coerceAtLeast(0)
+                    Rect(left, top, left + cropW, top + cropH)
+                } else {
+                    activeRect
+                }
+                set(CaptureRequest.SCALER_CROP_REGION, cropRect)
+            }
+        }
+        return builder.build()
+    }
+
+    private fun applyRepeatingRequestSafely() {
+        val camera: CameraDevice
+        val session: CameraCaptureSession
+        val pSurface: Surface
+        val rSurface: Surface
+        val handler: Handler
+        val zoom: Float
+        val torch: Boolean
+        val flashAvail: Boolean
+        val activeRect: Rect?
+        synchronized(cameraLock) {
+            if (stopped.get()) return
+            camera = cameraDevice ?: return
+            session = captureSession ?: return
+            pSurface = previewSurface ?: return
+            rSurface = imageReader?.surface ?: return
+            handler = bgHandler ?: return
+            zoom = currentZoomRatio
+            torch = torchEnabled
+            flashAvail = hasFlashUnit
+            activeRect = sensorActiveRect
+        }
+        runCatching {
+            val req = buildConfiguredCaptureRequest(
+                camera = camera,
+                pSurface = pSurface,
+                readerSurface = rSurface,
+                zoom = zoom,
+                torch = torch,
+                flashAvailable = flashAvail,
+                activeRect = activeRect
+            )
+            session.setRepeatingRequest(req, null, handler)
+        }
+    }
+
     private fun createPreviewSession(
         camera: CameraDevice,
         pSurface: Surface,
@@ -459,14 +673,6 @@ private class ZeroSensorCamera2Scanner(
         handler: Handler
     ) {
         try {
-            val reqBuilder = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
-                addTarget(pSurface)
-                addTarget(readerSurface)
-                set(
-                    CaptureRequest.CONTROL_AF_MODE,
-                    CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE
-                )
-            }
             @Suppress("DEPRECATION")
             camera.createCaptureSession(
                 listOf(pSurface, readerSurface),
@@ -484,9 +690,7 @@ private class ZeroSensorCamera2Scanner(
                             runCatching { session.close() }
                             return
                         }
-                        runCatching {
-                            session.setRepeatingRequest(reqBuilder.build(), null, handler)
-                        }
+                        applyRepeatingRequestSafely()
                     }
 
                     override fun onConfigureFailed(session: CameraCaptureSession) = Unit
@@ -505,6 +709,7 @@ private class ZeroSensorCamera2Scanner(
         val threadToQuit: HandlerThread?
         synchronized(cameraLock) {
             stopped.set(true)
+            torchEnabled = false
             sessionToClose = captureSession
             captureSession = null
             camToClose = cameraDevice

@@ -86,10 +86,14 @@ class ZjuTronAlarmClient(
     private var lastExamTodosTimeMs: Long = 0L
     private var cachedActiveExamsSnapshot: List<ExamTask> = emptyList()
     internal val zhiyunJumpCache = ConcurrentHashMap<String, Pair<Long, ZhiyunJumpResult>>()
+    internal val calendarSyncMutex = Mutex()
     @Volatile
     internal var lastCalendarSyncFailSemesterId: String = ""
     @Volatile
     internal var lastCalendarSyncFailAtMs: Long = 0L
+
+    fun isCalendarSyncInCooldown(today: LocalDate = LocalDate.now(SHANGHAI_ZONE)): Boolean =
+        isCalendarSyncInCooldownImpl(today)
 
     data class AccountOnlineCheckResult(
         val accountId: String,
@@ -1487,8 +1491,13 @@ class ZjuTronAlarmClient(
     ): Result<List<CourseScheduleSlot>> = syncCurrentSemesterSchedulesImpl(expectedAccountId)
 
     suspend fun syncAcademicCalendarIfNeeded(
-        force: Boolean = false
-    ): Result<ZjuAcademicCalendarConfig> = syncAcademicCalendarIfNeededImpl(force = force)
+        force: Boolean = false,
+        today: LocalDate = LocalDate.now(SHANGHAI_ZONE)
+    ): Result<ZjuAcademicCalendarConfig> = syncAcademicCalendarIfNeededImpl(force = force, today = today)
+
+    suspend fun prepareCoursesWebViewSession(
+        targetUrl: String
+    ): ZhiyunWebViewSession = prepareCoursesWebViewSessionImpl(targetUrl)
 
     /**
      * 对齐 5dbwat4/ZJU-live-better answerRadarRollcall：

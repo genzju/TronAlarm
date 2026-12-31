@@ -3,7 +3,6 @@ package io.github.genzju.tronalarm.ui
 import android.app.KeyguardManager
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.view.KeyEvent
@@ -326,19 +325,12 @@ private fun AlarmEmergencyScreen(
         )
     }
 
-    fun openZhiyunInApp() {
-        onMuteOnly()
-        val cleanCourse = task.courseTitle.removePrefix("【演练】").trim()
-        val intent = ZhiyunBrowserActivity.createIntent(
-            context = context,
-            courseTitle = if (task.rollcallId < 0L) "" else cleanCourse,
-            teacherName = if (task.rollcallId < 0L) "" else task.teacherName
-        )
-        val launchBrowser = {
+    fun launchAfterKeyguardDismiss(intent: Intent, errorPrefix: String) {
+        val launchNow = {
             runCatching {
                 context.startActivity(intent)
             }.onFailure { err ->
-                feedback = false to "打开智云课堂失败：${err.message}"
+                feedback = false to "$errorPrefix：${err.message}"
             }
             Unit
         }
@@ -350,16 +342,27 @@ private fun AlarmEmergencyScreen(
                     activity,
                     object : KeyguardManager.KeyguardDismissCallback() {
                         override fun onDismissSucceeded() {
-                            launchBrowser()
+                            launchNow()
                         }
                     }
                 )
             }.onFailure {
-                launchBrowser()
+                launchNow()
             }
         } else {
-            launchBrowser()
+            launchNow()
         }
+    }
+
+    fun openZhiyunInApp() {
+        onMuteOnly()
+        val cleanCourse = task.courseTitle.removePrefix("【演练】").trim()
+        val intent = ZhiyunBrowserActivity.createIntent(
+            context = context,
+            courseTitle = if (task.rollcallId < 0L) "" else cleanCourse,
+            teacherName = if (task.rollcallId < 0L) "" else task.teacherName
+        )
+        launchAfterKeyguardDismiss(intent, "打开智云课堂失败")
     }
 
     fun onTapDigit(d: String) {
@@ -724,9 +727,13 @@ private fun AlarmEmergencyScreen(
                             onMuteOnly()
                             val baseUrl = app.prefsStore.configFlow.value.baseUrl
                             val url = ExamTask.buildExamWebUrl(baseUrl, task.courseId, task.examId)
-                            runCatching {
-                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-                            }
+                            val intent = InAppWebViewerActivity.createIntent(
+                                context = context,
+                                url = url,
+                                title = "课程考试 · ${task.courseTitle}",
+                                syncZjuSession = true
+                            )
+                            launchAfterKeyguardDismiss(intent, "打开考试页面失败")
                         }
                     )
                 }

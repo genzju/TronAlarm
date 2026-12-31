@@ -17,6 +17,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import io.github.genzju.tronalarm.ui.components.AppIconButton
+import org.json.JSONObject
 
 /**
  * 内置浏览器 User-Agent 与电脑端界面统一助手：
@@ -163,6 +164,75 @@ object BrowserUserAgentHelper {
             }
         })();
     """.trimIndent()
+
+    /**
+     * 屏蔽网页陀螺仪/方向/加速度传感器监听，避免第三方页面触发国产系统「获取设备动作与方向」权限弹窗
+     */
+    val BLOCK_WEB_SENSORS_JS: String = """
+        (function() {
+            if (window.__zjuSensorBlocked) return;
+            window.__zjuSensorBlocked = true;
+            var blockedEvents = {
+                'deviceorientation': true,
+                'deviceorientationabsolute': true,
+                'devicemotion': true,
+                'compassneedscalibration': true
+            };
+            var origAdd = EventTarget.prototype.addEventListener;
+            EventTarget.prototype.addEventListener = function(type, listener, options) {
+                if (type && blockedEvents[String(type).toLowerCase()]) return;
+                return origAdd.call(this, type, listener, options);
+            };
+            try {
+                Object.defineProperty(window, 'ondeviceorientation', { set: function(){}, get: function(){ return null; } });
+                Object.defineProperty(window, 'ondeviceorientationabsolute', { set: function(){}, get: function(){ return null; } });
+                Object.defineProperty(window, 'ondevicemotion', { set: function(){}, get: function(){ return null; } });
+            } catch (e) {}
+            var sensorClasses = ['Gyroscope', 'Accelerometer', 'LinearAccelerationSensor', 'GravitySensor', 'AbsoluteOrientationSensor', 'RelativeOrientationSensor'];
+            for (var i = 0; i < sensorClasses.length; i++) {
+                try { window[sensorClasses[i]] = undefined; } catch (e) {}
+            }
+        })();
+    """.trimIndent()
+
+    /**
+     * 内置浏览器重定向至浙大统一身份认证页且本地已有凭据时，自动单次填写并提交（遇验证码时主动退让交由用户手动输入）
+     */
+    fun buildAutoCasLoginJs(studentId: String, password: String): String {
+        val sidLit = JSONObject.quote(studentId)
+        val pwdLit = JSONObject.quote(password)
+        return """
+            (function() {
+                if (window.__tronZhiyunAutoLoginRan) return;
+                window.__tronZhiyunAutoLoginRan = true;
+                var attempts = 0;
+                function trySubmit() {
+                    attempts++;
+                    var cap = document.getElementById('authcode');
+                    if (cap && cap.offsetParent !== null) return;
+                    var u = document.getElementById('username') || document.querySelector('input[name="username"]');
+                    var p = document.getElementById('password') || document.querySelector('input[name="password"]');
+                    var btn = document.getElementById('dl') || document.querySelector('button[type="submit"], input[type="submit"]');
+                    var scriptsReady = (document.readyState === 'complete') &&
+                        (typeof window.RSAUtils !== 'undefined' || attempts >= 6);
+                    if (u && p && btn && scriptsReady) {
+                        u.value = $sidLit;
+                        p.value = $pwdLit;
+                        u.dispatchEvent(new Event('input', { bubbles: true }));
+                        u.dispatchEvent(new Event('change', { bubbles: true }));
+                        p.dispatchEvent(new Event('input', { bubbles: true }));
+                        p.dispatchEvent(new Event('change', { bubbles: true }));
+                        setTimeout(function() { btn.click(); }, 250);
+                        return;
+                    }
+                    if (attempts < 15) {
+                        setTimeout(trySubmit, 200);
+                    }
+                }
+                trySubmit();
+            })();
+        """.trimIndent()
+    }
 }
 
 @Composable
